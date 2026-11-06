@@ -234,6 +234,27 @@ module cave68000 (
   assign ssMain.data = 64'd0;   assign ssMain.addr = 32'd0;  assign ssMain.select = 8'd0;
   assign ssMain.write = 1'b0;   assign ssMain.read = 1'b0;   assign ssMain.query = 1'b0;
 
+  // ---------------------------------------------------------- save states
+  // What the save-state engine will drive, all 0 until it is in (the board's
+  // freeze points, made first and shown to change nothing):
+  //   ss_freeze  clk_cpu: the board stands at the clean point – the 68000's
+  //              phase toggle and enables, Main's IRQ latches, the pulse
+  //              stretchers and the vblank's forced sprite swap held, the
+  //              sound paused as under the Pocket's menu
+  //   ss_own     clk_cpu: the engine has the 68000's bus; the 013's register
+  //              0x08 (the swap) is written back without swapping
+  //   ss_nodraw  clk: the next sprite draw is not started at vblank falling
+  //   ss_flush   clk: the settle point – the five read caches emptied and
+  //              a refresh asked of the SDRAM, its timer from 0 (cave_sdram's
+  //              ref_restart, in the shell; tied off there too for now);
+  //              ss_flush_cpu the same on clk_cpu, for the Z80 board's line
+  //              cache
+  wire ss_freeze    = 1'b0;
+  wire ss_own       = 1'b0;
+  wire ss_nodraw    = 1'b0;
+  wire ss_flush     = 1'b0;
+  wire ss_flush_cpu = 1'b0;
+
   // ------------------------------------------------------------- the wires
   wire [15:0]  _main_io_soundCtrl_ymz_dout;
   wire         _main_io_soundCtrl_irq;
@@ -495,6 +516,7 @@ module cave68000 (
     .io_spriteFrameBufferSwap               (_main_io_spriteFrameBufferSwap),
     .io_layer2TileBank                      (_main_io_layer2TileBank),
     .io_ss_hold                             (1'b0),
+    .io_ss_freeze                           (ss_freeze),
     .io_ss_capture_request                  (1'b0),
     .io_ss_restore_enable                   (1'b0),
     .io_ss_restore_start                    (1'b0),
@@ -516,6 +538,10 @@ module cave68000 (
     .io_debug_live                          (),
     .io_debug_palette                       ()
   );
+
+  // the 013's swap, but not while the engine writes the registers back
+  wire frameBufferSwap = _main_io_spriteFrameBufferSwap & ~ss_own;
+  wire gpuIdle, fbWritesIdle;
 
   // --------------------------------------------- program ROM: freezer, cache
   CaveProgramRomReadFreezer main_io_progRom_freezer (
@@ -544,6 +570,7 @@ module cave68000 (
     .clock         (clk),
     .reset         (rst),
     .io_enable     (rom_loaded),
+    .io_flush      (ss_flush),
     .io_in_rd      (_frz_prog_rd),
     .io_in_addr    (_frz_prog_addr),
     .io_in_dout    (_frz_prog_dout),
@@ -588,7 +615,8 @@ module cave68000 (
   SoundZ80 sound (
     .clock          (clk_cpu),
     .reset          (cpuDomainReset),
-    .io_pause       (pause),
+    .io_pause       (pause | ss_freeze),
+    .io_flush       (ss_flush_cpu),
     .io_load_clock  (clk),
     .io_load_wr     (sndLoadWr),
     .io_load_addr   (sndLoadWord[12:0]),
@@ -621,7 +649,7 @@ module cave68000 (
   SoundOki sound (
     .clock                 (clk_cpu),
     .reset                 (cpuDomainReset),
-    .io_pause              (pause),
+    .io_pause              (pause | ss_freeze),
     .io_oki_0_wr           (_main_io_soundCtrl_oki_0_wr),
     .io_oki_0_din          (_main_io_soundCtrl_oki_0_din[7:0]),
     .io_oki_0_dout         (okiDout0),
@@ -655,7 +683,7 @@ module cave68000 (
     .clock                 (clk_cpu),
     .reset                 (cpuDomainReset),
     .io_clock16m           (gameIndex == 4'd6),
-    .io_pause              (pause),
+    .io_pause              (pause | ss_freeze),
     .io_ctrl_ymz_rd        (_main_io_soundCtrl_ymz_rd),
     .io_ctrl_ymz_wr        (_main_io_soundCtrl_ymz_wr),
     .io_ctrl_ymz_addr      (_main_io_soundCtrl_ymz_addr),
@@ -701,6 +729,7 @@ module cave68000 (
     .clock         (clk),
     .reset         (rst),
     .io_enable     (rom_loaded),
+    .io_flush      (ss_flush),
     .io_in_rd      (_frz_snd_rd),
     .io_in_addr    (_frz_snd_addr),
     .io_in_dout    (_frz_snd_dout),
@@ -855,7 +884,7 @@ module cave68000 (
     .io_spriteCtrl_format                (sprite_format),
     .io_spriteCtrl_pwrinst2              (gameIsPwrInst2),
     .io_gameConfig_plegends              (gameIsPlegends),
-    .io_spriteCtrl_start                 (videoVBlankFalling),
+    .io_spriteCtrl_start                 (videoVBlankFalling & ~ss_nodraw),
     .io_spriteCtrl_zoom                  (gameConfig_sprite_zoom),
     .io_spriteCtrl_regs_offset_x         (_main_io_gpuMem_sprite_regs_offset_x),
     .io_spriteCtrl_regs_offset_y         (_main_io_gpuMem_sprite_regs_offset_y),
@@ -900,6 +929,7 @@ module cave68000 (
     .io_paletteRam_dout                  (_main_io_gpuMem_paletteRam_dout),
     .io_rgb                              (_gpu_rgb),
     .io_ss_idle                          (),
+    .io_spriteIdle                       (gpuIdle),
     .io_ss_reconstruction_ready          ()
   );
 
@@ -954,7 +984,7 @@ module cave68000 (
     .IN_ADDR_WIDTH (32), .IN_DATA_WIDTH (64), .OUT_ADDR_WIDTH (25), .INDEX_WIDTH (3), .TAG_WIDTH (27),
     .RAMSTYLE ("MLAB")
   ) layerRomCache_0 (
-    .clock (clk), .reset (rst), .io_enable (rom_loaded),
+    .clock (clk), .reset (rst), .io_enable (rom_loaded), .io_flush (ss_flush),
     .io_in_rd (_xing_0_rd), .io_in_addr (_xing_0_addr), .io_in_dout (_xing_0_dout),
     .io_in_wait_n (_xing_0_wait_n), .io_in_valid (_xing_0_valid),
     .io_out_rd (tile_rd[0]), .io_out_addr (tile_addr[0 +: 25]), .io_out_dout (tile_dout[0 +: 16]),
@@ -964,7 +994,7 @@ module cave68000 (
     .IN_ADDR_WIDTH (32), .IN_DATA_WIDTH (64), .OUT_ADDR_WIDTH (25), .INDEX_WIDTH (3), .TAG_WIDTH (27),
     .RAMSTYLE ("MLAB")
   ) layerRomCache_1 (
-    .clock (clk), .reset (rst), .io_enable (rom_loaded),
+    .clock (clk), .reset (rst), .io_enable (rom_loaded), .io_flush (ss_flush),
     .io_in_rd (_xing_1_rd), .io_in_addr (_xing_1_addr), .io_in_dout (_xing_1_dout),
     .io_in_wait_n (_xing_1_wait_n), .io_in_valid (_xing_1_valid),
     .io_out_rd (tile_rd[1]), .io_out_addr (tile_addr[25 +: 25]), .io_out_dout (tile_dout[16 +: 16]),
@@ -974,7 +1004,7 @@ module cave68000 (
     .IN_ADDR_WIDTH (32), .IN_DATA_WIDTH (64), .OUT_ADDR_WIDTH (25), .INDEX_WIDTH (4), .TAG_WIDTH (26),
     .RAMSTYLE ("MLAB")
   ) layerRomCache_2 (
-    .clock (clk), .reset (rst), .io_enable (rom_loaded),
+    .clock (clk), .reset (rst), .io_enable (rom_loaded), .io_flush (ss_flush),
     .io_in_rd (_xing_2_rd), .io_in_addr (_xing_2_addr), .io_in_dout (_xing_2_dout),
     .io_in_wait_n (_xing_2_wait_n), .io_in_valid (_xing_2_valid),
     .io_out_rd (tile_rd[2]), .io_out_addr (tile_addr[50 +: 25]), .io_out_dout (tile_dout[32 +: 16]),
@@ -989,7 +1019,7 @@ module cave68000 (
     .io_enable             (rom_loaded),
     .io_ss_hold            (1'b0),
     .io_ss_canonicalize    (1'b0),
-    .io_swap               (_main_io_spriteFrameBufferSwap),
+    .io_swap               (frameBufferSwap),
     .io_video_pos_y        (_videoSys_io_video_pos_y),
     .io_video_regs_size_x  (_videoSys_io_video_regs_size_x),
     .io_video_regs_size_y  (_videoSys_io_video_regs_size_y),
@@ -1013,10 +1043,38 @@ module cave68000 (
     .io_ddr_wait_n         (fb_wait_n),
     .io_ddr_burstLength    (fb_burst_len),
     .io_ddr_burstDone      (fb_burst_done),
-    .io_ss_idle            ()
+    .io_ss_idle            (),
+    .io_writes_idle        (fbWritesIdle)
   );
 
   assign spr_swap = _main_io_spriteFrameBufferSwap;
+
+  // A save state's view of the sprites (unused until the engine is in):
+  // swap_clean, set at each swap, says the draw before it had finished –
+  // the sprite processor idle and no frame buffer write left – so the page
+  // going on screen is whole; drawn_* are the sprite registers each draw
+  // started with (the bank it read and its offsets and flips), which a load
+  // draws the page on screen from again. The swap is Main's write strobe, a
+  // clk_cpu clock (three of clk), and its clear has begun by its second, so
+  // swap_clean is taken on its first.
+  reg       swap_clean, swapPrev;
+  reg [1:0] drawn_bank;
+  reg [8:0] drawn_offset_x, drawn_offset_y;
+  reg       drawn_fixed, drawn_hflip;
+  always @(posedge clk) begin
+    swapPrev <= frameBufferSwap;
+    if (rst)
+      swap_clean <= 1'b0;
+    else if (frameBufferSwap & ~swapPrev)
+      swap_clean <= gpuIdle & fbWritesIdle;
+    if (videoVBlankFalling & ~ss_nodraw) begin
+      drawn_bank     <= _main_io_gpuMem_sprite_regs_bank;
+      drawn_offset_x <= _main_io_gpuMem_sprite_regs_offset_x;
+      drawn_offset_y <= _main_io_gpuMem_sprite_regs_offset_y;
+      drawn_fixed    <= _main_io_gpuMem_sprite_regs_fixed;
+      drawn_hflip    <= _main_io_gpuMem_sprite_regs_hFlip;
+    end
+  end
 
   // --------------------------------------------------------------- video
   assign ce_pix = _videoSys_io_video_clockEnable;

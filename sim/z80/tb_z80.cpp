@@ -122,6 +122,7 @@ int main(int argc, char **argv) {
   };
   top->reset = 1;
   top->io_pause = 0;
+  top->io_flush = 0;
   top->io_cmd_wr = 0;
   top->io_reply_rd = 0;
   top->io_rom_wait_n = 1;

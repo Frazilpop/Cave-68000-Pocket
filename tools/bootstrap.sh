@@ -45,16 +45,11 @@ done
 # fx68k: jtfpga/fx68k rather than upstream ijor/fx68k, deliberately.
 #
 # Its hdl/fx68k.sv is BYTE-IDENTICAL to ijor's apart from line endings — it is a
-# repackaging, not a fork — but it additionally ships hdl/verilator/, a variant
-# that flattens the s_nanod struct into individual wires. Upstream's version
-# cannot be linted or simulated by Verilator at all:
-#
-#   %Error-BLKANDNBLK: Unsupported: Blocking and non-blocking assignments to
-#                      same non-packed variable: 'Nanod'
-#
-# So synthesis takes hdl/ (which is upstream's code) and simulation takes
-# hdl/verilator/. Using ijor's directly would mean the 68000 is the one block in
-# this project with no simulation harness.
+# repackaging, not a fork — and it is the revision tools/patches/fx68k-state.patch
+# (the save states' ports) was made against. Synthesis and simulation both take
+# hdl/: sim/ddonpach/build.sh compiles a copy with the nanocode struct packed,
+# which is all Verilator needs. (The repo's hdl/verilator/ rewrite was what the
+# harness ran before the save states; the patch does not fit it.)
 
 DEPS=(
   "fx68k|jtfpga/fx68k|master|68000 main CPU|GPL-3.0-only|yes"
@@ -185,7 +180,8 @@ for entry in "${DEPS[@]}"; do
   printf '%-14s %s %s\n' "$name" "$repo" "$(pin "$dest")" >> "$LOCK.tmp"
 
   # Local patches: tools/patches/<name>-*.patch, made with `git -C
-  # third_party/<name> diff`, applied on top of the pin. The clone stays
+  # third_party/<name> diff`, applied on top of the pin (fx68k-state.patch:
+  # the 68000's save-state ports; git apply keeps its CRLFs). The clone stays
   # upstream's plus a diff that is committed here, so a fresh checkout builds
   # the same core. Already applied (reverse applies cleanly) is skipped; one
   # that no longer applies after --update is a warning to go and rebase it.
@@ -337,8 +333,7 @@ Useful paths now available:
   third_party/mame/src/mame/atlus/sprite013.cpp        the 013 sprite chip
   third_party/mame/src/devices/video/tmap038.cpp       the 038 tilemap chip
   third_party/mame/src/devices/sound/ymz280b.cpp       the YMZ280B
-  third_party/fx68k/hdl/fx68k.sv                       68000 (synthesis)
-  third_party/fx68k/hdl/verilator/                     68000 (simulation)
+  third_party/fx68k/hdl/fx68k.sv                       68000 (synthesis and simulation)
   third_party/pocket-utils/ip/                         the Pocket shell's IP
 
 Next: the board in Verilator (sim/ddonpach) against MAME, then

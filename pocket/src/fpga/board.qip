@@ -3,7 +3,7 @@
 # MiSTer top, which cave68000.sv replaces), the board's top, its memory
 # adapters and the SDRAM controller. ap_core.qsf pulls it in whole.
 # Keep in step with sim/ddonpach/build.sh --pocket, which compiles the same
-# list (with fx68k's hdl/verilator/ variant and the models of rtl/arcadia).
+# list (with the models of rtl/arcadia), fx68k's hdl/ included.
 #
 # Paths are relative to this file (pocket/src/fpga), via $::quartus(qip_path),
 # so the list works from any project that includes it.

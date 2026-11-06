@@ -69,6 +69,7 @@ module SoundZ80 #(
   input  wire        clock,             // clk_cpu, 32 MHz
   input  wire        reset,
   input  wire        io_pause,          // the board paused: everything stands still
+  input  wire        io_flush,          // a save state's settle point: the line cache emptied (when no fill runs)
 
   // the ROM's first 16 KB, as the image is loaded
   input  wire        io_load_clock,
@@ -338,6 +339,12 @@ module SoundZ80 #(
       filling <= 1'b0;
       fillDemand <= 1'b0;
       fillPending <= 1'b0;
+      pfValid <= 1'b0;
+      initDone <= 1'b0;
+      initSet <= {SETS_LOG2{1'b0}};
+      lru <= {SETS{1'b0}};
+    end else if (io_flush && !filling) begin
+      // swept again from set 0, as after reset
       pfValid <= 1'b0;
       initDone <= 1'b0;
       initSet <= {SETS_LOG2{1'b0}};

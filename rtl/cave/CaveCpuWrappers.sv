@@ -1,23 +1,21 @@
 // This file is a Codex-assisted rewrite based on the original work of
 // Josh Bassett (nullobject).
 
-module CaveMain68kCpu #(
-  parameter [7:0] SS_IDX = 8'd2,
-  parameter integer SS_RESET_CYCLES = 32
-) (
+// Cave 68000 for Analogue Pocket: upstream's save state is gone from here
+// (an interrupt-7 handler at ff0000 that pushed the registers onto the
+// game's stack, the SSP word and the vector overrides): it wrote into work
+// RAM under the stack pointer and needed the 68000 to take an interrupt.
+// In its place are fx68k's own save-state ports (tools/patches/
+// fx68k-state.patch), tied off until the board's engine drives them, and
+// the freeze: io_ss_freeze holds the phase toggle with both enables, so the
+// first enable after it is let go is the phase that would have come next.
+module CaveMain68kCpu (
   input         clock,
   input         reset,
   input         io_halt,
   input         io_ss_hold,
-  input         io_ss_capture_request,
-  input         io_ss_restore_enable,
-  input         io_ss_restore_start,
-  input         io_ss_restore_commit,
-  input         io_ss_release,
-  output        io_ss_capture_done,
+  input         io_ss_freeze,
   output        io_ss_cpu_idle,
-  output reg    io_ss_restore_commit_done,
-  output reg    io_ss_reconstruction_ready,
   output        io_as,
   output        io_rw,
   output        io_uds,
@@ -28,13 +26,10 @@ module CaveMain68kCpu #(
   output [2:0]  io_fc,
   output [22:0] io_addr,
   input  [15:0] io_din,
-  output [15:0] io_dout,
-  cave_ssbus_if.slave ssbus
+  output [15:0] io_dout
 );
   reg phi1_enable;
   reg phi2_enable;
-
-  localparam [31:0] SS_CONTEXT_TAG = 32'h3638_4b31; // "68K1"
 
   wire raw_as_n;
   wire raw_uds_n;
@@ -45,96 +40,19 @@ module CaveMain68kCpu #(
   wire raw_fc2;
   wire [22:0] raw_addr;
   wire [15:0] raw_dout;
-  wire [23:0] raw_byte_addr = {raw_addr, 1'b0};
   wire raw_bus_active = !raw_as_n && (!raw_uds_n || !raw_lds_n);
 
-  reg capture_request_d = 1'b0;
-  reg ss_override_active = 1'b0;
-  reg ss_capture_done_reg = 1'b0;
-  reg ss_exit_armed = 1'b0;
-  reg ss_special_seen = 1'b0;
-  reg ss_normal_fetch_seen = 1'b0;
-  reg [31:0] ss_saved_ssp = 32'd0;
-  reg [31:0] ss_restore_ssp = 32'd0;
-  reg ss_restore_context_loaded = 1'b0;
-  reg ss_restore_pending = 1'b0;
-  reg ss_restore_reset = 1'b0;
-  reg ss_restore_vectors = 1'b0;
-  reg [15:0] ss_reset_count = 16'd0;
   reg ss_hold_active = 1'b0;
-
-  wire ss_handler_cs = ss_override_active && raw_bus_active &&
-                       (raw_byte_addr[23:8] == 16'hff00);
-  wire ss_reset_vector_cs = ss_restore_vectors && raw_bus_active &&
-                            (raw_byte_addr < 24'h000008);
-  wire ss_irq_vector_cs = ss_override_active && raw_bus_active && raw_rw &&
-                          ((raw_byte_addr == 24'h00007c) ||
-                           (raw_byte_addr == 24'h00007e));
-  wire ss_special_cs = ss_handler_cs || ss_reset_vector_cs || ss_irq_vector_cs;
-
-  wire ss_normal_program_fetch = ss_override_active && ss_exit_armed &&
-                                 raw_bus_active && raw_rw && raw_fc1 &&
-                                 !raw_fc0 && !ss_special_cs;
-  wire ss_context_valid = ss_restore_context_loaded &&
-                          (ss_restore_ssp != 0) &&
-                          (ss_restore_ssp[31:24] == 0) &&
-                          !ss_restore_ssp[0];
-
-  wire [2:0] cpu_ipl = (io_ss_capture_request && !ss_capture_done_reg)
-                     ? 3'b111 : io_ipl;
-  wire halt_n = ~(io_halt && !ss_override_active);
-  wire dtack_n = ~(ss_special_cs ? 1'b1 : io_dtack);
-  wire vpa_n = ~(ss_special_cs ? 1'b0 : io_vpa);
-  wire ss_clock_hold = ss_hold_active || (io_ss_hold && !raw_bus_active);
-
-  reg [15:0] ss_special_data;
-
-  function [15:0] ss_handler_word;
-    input [3:0] index;
-    begin
-      case (index)
-        4'h0: ss_handler_word = 16'h48e7;
-        4'h1: ss_handler_word = 16'hfffe;
-        4'h2: ss_handler_word = 16'h4e6e;
-        4'h3: ss_handler_word = 16'h2f0e;
-        4'h4: ss_handler_word = 16'h4df9;
-        4'h5: ss_handler_word = 16'h00ff;
-        4'h6: ss_handler_word = 16'h0000;
-        4'h7: ss_handler_word = 16'h2c8f;
-        4'h8: ss_handler_word = 16'h2c5f;
-        4'h9: ss_handler_word = 16'h4e66;
-        4'ha: ss_handler_word = 16'h4cdf;
-        4'hb: ss_handler_word = 16'h7fff;
-        4'hc: ss_handler_word = 16'h4e73;
-        default: ss_handler_word = 16'h4e71;
-      endcase
-    end
-  endfunction
-
-  always @* begin
-    if (ss_handler_cs) begin
-      ss_special_data = ss_handler_word(raw_byte_addr[4:1]);
-    end else if (ss_reset_vector_cs) begin
-      case (raw_byte_addr[2:1])
-        2'd0: ss_special_data = ss_restore_ssp[31:16];
-        2'd1: ss_special_data = ss_restore_ssp[15:0];
-        2'd2: ss_special_data = 16'h00ff;
-        default: ss_special_data = 16'h0008;
-      endcase
-    end else if (ss_irq_vector_cs) begin
-      ss_special_data = raw_byte_addr[1] ? 16'h0000 : 16'h00ff;
-    end else begin
-      ss_special_data = 16'hffff;
-    end
-  end
+  wire ss_clock_hold = ss_hold_active || (io_ss_hold && !raw_bus_active) || io_ss_freeze;
 
   always @(posedge clock) begin
     if (reset)
       phi1_enable <= 1'b0;
-    else
+    else if (!io_ss_freeze)
       phi1_enable <= ~phi1_enable;
 
-    phi2_enable <= phi1_enable;
+    if (!io_ss_freeze)
+      phi2_enable <= phi1_enable;
   end
 
   always @(posedge clock) begin
@@ -144,155 +62,69 @@ module CaveMain68kCpu #(
       ss_hold_active <= 1'b1;
   end
 
-  // Save-state owner for the tagged supervisor stack pointer. The remaining
-  // architectural state is in the private interrupt frame stored in work RAM.
-  always @(posedge clock) begin
-    ssbus.ack <= 1'b0;
-
-    if (reset) begin
-      ssbus.data_out <= 64'd0;
-      ss_restore_ssp <= 32'd0;
-      ss_restore_context_loaded <= 1'b0;
-    end else if (io_ss_restore_start) begin
-      ss_restore_ssp <= 32'd0;
-      ss_restore_context_loaded <= 1'b0;
-    end else if ((ssbus.select == SS_IDX) && ssbus.query) begin
-      ssbus.data_out <= {SS_IDX, 22'd0, 2'd3, 32'd1};
-      ssbus.ack <= 1'b1;
-    end else if ((ssbus.select == SS_IDX) && ssbus.read && !ssbus.query) begin
-      ssbus.data_out <= {SS_CONTEXT_TAG, ss_saved_ssp};
-      ssbus.ack <= 1'b1;
-    end else if ((ssbus.select == SS_IDX) && ssbus.write && !ssbus.query) begin
-      if (io_ss_restore_enable) begin
-        if (ssbus.data[63:32] == SS_CONTEXT_TAG) begin
-          ss_restore_ssp <= ssbus.data[31:0];
-          ss_restore_context_loaded <= 1'b1;
-        end else begin
-          ss_restore_ssp <= 32'd0;
-          ss_restore_context_loaded <= 1'b0;
-        end
-      end
-      ssbus.ack <= 1'b1;
-    end
-  end
-
-  always @(posedge clock) begin
-    if (reset) begin
-      capture_request_d <= 1'b0;
-      ss_override_active <= 1'b0;
-      ss_capture_done_reg <= 1'b0;
-      ss_exit_armed <= 1'b0;
-      ss_special_seen <= 1'b0;
-      ss_normal_fetch_seen <= 1'b0;
-      ss_saved_ssp <= 32'd0;
-      ss_restore_pending <= 1'b0;
-      ss_restore_reset <= 1'b0;
-      ss_restore_vectors <= 1'b0;
-      ss_reset_count <= 16'd0;
-      io_ss_restore_commit_done <= 1'b0;
-      io_ss_reconstruction_ready <= 1'b1;
-    end else begin
-      capture_request_d <= io_ss_capture_request;
-      io_ss_restore_commit_done <= 1'b0;
-
-      if (io_ss_capture_request && !capture_request_d) begin
-        ss_override_active <= 1'b1;
-        ss_capture_done_reg <= 1'b0;
-        ss_exit_armed <= 1'b0;
-        io_ss_reconstruction_ready <= 1'b0;
-      end
-
-      if (!ss_special_cs)
-        ss_special_seen <= 1'b0;
-      else if (!ss_special_seen) begin
-        ss_special_seen <= 1'b1;
-        if (ss_handler_cs && !raw_rw) begin
-          if (raw_byte_addr == 24'hff0000)
-            ss_saved_ssp[31:16] <= raw_dout;
-          if (raw_byte_addr == 24'hff0002) begin
-            ss_saved_ssp[15:0] <= raw_dout;
-            ss_exit_armed <= 1'b1;
-            if (io_ss_capture_request)
-              ss_capture_done_reg <= 1'b1;
-          end
-        end
-      end
-
-      if (!ss_normal_program_fetch) begin
-        ss_normal_fetch_seen <= 1'b0;
-      end else if (io_dtack && !ss_normal_fetch_seen) begin
-        ss_normal_fetch_seen <= 1'b1;
-        ss_override_active <= 1'b0;
-        ss_restore_vectors <= 1'b0;
-        ss_capture_done_reg <= 1'b0;
-        ss_exit_armed <= 1'b0;
-        io_ss_reconstruction_ready <= 1'b1;
-      end
-
-      if (io_ss_restore_commit && ss_context_valid) begin
-        ss_restore_pending <= 1'b1;
-        io_ss_restore_commit_done <= 1'b1;
-        io_ss_reconstruction_ready <= 1'b0;
-      end
-
-      if (io_ss_release && ss_restore_pending) begin
-        ss_restore_pending <= 1'b0;
-        ss_restore_reset <= 1'b1;
-        ss_restore_vectors <= 1'b1;
-        ss_override_active <= 1'b1;
-        ss_exit_armed <= 1'b0;
-        ss_reset_count <= 16'd0;
-      end else if (ss_restore_reset) begin
-        if (ss_reset_count + 16'd1 >= SS_RESET_CYCLES) begin
-          ss_restore_reset <= 1'b0;
-          ss_reset_count <= 16'd0;
-        end else begin
-          ss_reset_count <= ss_reset_count + 16'd1;
-        end
-      end
-    end
-  end
-
   fx68k cpu (
     .clk      (clock),
-    .enPhi1   (phi1_enable && !ss_clock_hold && !ss_restore_pending),
-    .enPhi2   (phi2_enable && !ss_clock_hold && !ss_restore_pending),
-    .extReset (reset || ss_restore_reset),
-    .pwrUp    (reset || ss_restore_reset),
-    .HALTn    (halt_n),
+    .enPhi1   (phi1_enable && !ss_clock_hold),
+    .enPhi2   (phi2_enable && !ss_clock_hold),
+    .extReset (reset),
+    .pwrUp    (reset),
+    .HALTn    (~io_halt),
     .ASn      (raw_as_n),
     .eRWn     (raw_rw),
     .UDSn     (raw_uds_n),
     .LDSn     (raw_lds_n),
-    .DTACKn   (dtack_n),
+    .DTACKn   (~io_dtack),
     .BERRn    (1'b1),
     .E        (),
-    .VPAn     (vpa_n),
+    .VPAn     (~io_vpa),
     .VMAn     (),
     .BRn      (1'b1),
     .BGn      (),
     .BGACKn   (1'b1),
     .oRESETn  (),
     .oHALTEDn (),
-    .IPL0n    (~cpu_ipl[0]),
-    .IPL1n    (~cpu_ipl[1]),
-    .IPL2n    (~cpu_ipl[2]),
+    .IPL0n    (~io_ipl[0]),
+    .IPL1n    (~io_ipl[1]),
+    .IPL2n    (~io_ipl[2]),
     .FC0      (raw_fc0),
     .FC1      (raw_fc1),
     .FC2      (raw_fc2),
     .eab      (raw_addr),
-    .iEdb     (ss_special_cs ? ss_special_data : io_din),
-    .oEdb     (raw_dout)
+    .iEdb     (io_din),
+    .oEdb     (raw_dout),
+    // the save states' ports, tied off for now
+    .ssPark     (1'b0),
+    .ssParkDisp (1'b0),
+    .ssAtStart  (),
+    .ssAtDisp   (),
+    .ssBusIdle  (),
+    .ssUaddr    (),
+    .ssRegA     (5'd0),
+    .ssRegQ     (),
+    .ssRegWe    (1'b0),
+    .ssRegD     (32'd0),
+    .ssPc       (),
+    .ssSr       (),
+    .ssMisc     (),
+    .ssGrpDisp  (),
+    .ssClk      (),
+    .ssSrWe     (1'b0),
+    .ssSrD      (16'd0),
+    .ssMiscWe   (1'b0),
+    .ssMiscD    (16'd0),
+    .ssGrpWe    (1'b0),
+    .ssGrpD     (16'd0),
+    .ssClkWe    (1'b0),
+    .ssClkD     (16'd0)
   );
 
-  assign io_as = ~raw_as_n && !ss_special_cs;
+  assign io_as = ~raw_as_n;
   assign io_rw = raw_rw;
-  assign io_uds = ~raw_uds_n && !ss_special_cs;
-  assign io_lds = ~raw_lds_n && !ss_special_cs;
+  assign io_uds = ~raw_uds_n;
+  assign io_lds = ~raw_lds_n;
   assign io_fc = {raw_fc2, raw_fc1, raw_fc0};
   assign io_addr = raw_addr;
   assign io_dout = raw_dout;
-  assign io_ss_capture_done = ss_capture_done_reg;
   assign io_ss_cpu_idle = io_ss_hold
                         ? (ss_hold_active && !raw_bus_active)
                         : !raw_bus_active;

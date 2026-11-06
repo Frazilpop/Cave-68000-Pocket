@@ -21,6 +21,10 @@
 # (sim/ddonpach/cave68000_psim.sv). fx68k reads its microcode from
 # microrom.mem and nanorom.mem in the working directory (the bootstrap links
 # them at the root), so run either from the root too.
+# fx68k is hdl/, the very text Quartus builds (board.qip) with its save-state
+# patch (tools/patches/fx68k-state.patch): Verilator wants the nanocode
+# struct packed, so a copy with that one change goes into build/fx68k/, and
+# --noassert because the ALU's `unique case` is not full in every state.
 set -euo pipefail
 # a Quartus compile already running is waited for (tools/wait_quartus.sh)
 tools/wait_quartus.sh
@@ -30,13 +34,15 @@ if [ "${1:-}" = "--oki" ]; then oki=1; shift; fi
 if [ "${1:-}" = "--z80" ]; then z80=1; shift; fi
 anz=0
 if [ "${1:-}" = "--anz" ]; then anz=1; shift; fi
-mkdir -p build/tmp
+mkdir -p build/tmp build/fx68k
 export TMPDIR="$PWD/build/tmp"
+F=third_party/fx68k/hdl
+sed 's/^typedef struct {/typedef struct packed {/' "$F/fx68k.sv" > build/fx68k/fx68k.sv
 tv80=rtl/tv80
-common=(--cc --exe --build -j 0 -O3 --x-assign fast --x-initial 0
+common=(--cc --exe --build -j 0 -O3 --x-assign fast --x-initial 0 --noassert
   -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN -Wno-TIMESCALEMOD
   rtl/cave/savestate/*.sv rtl/cave/*.sv rtl/top/cave68000.sv
-  sim/models/arcadia_models.sv third_party/fx68k/hdl/verilator/*.sv
+  sim/models/arcadia_models.sv build/fx68k/fx68k.sv $F/fx68kAlu.sv $F/uaddrPla.sv
   $tv80/tv80_core.v $tv80/tv80_alu.v $tv80/tv80_mcode.v $tv80/tv80_reg.v)
 if [ "$oki" = 1 ]; then common+=(+define+CAVE_OKI -CFLAGS -DCAVE_OKI); fi
 if [ "$z80" = 1 ]; then common+=(+define+CAVE_Z80 -CFLAGS -DCAVE_Z80); fi

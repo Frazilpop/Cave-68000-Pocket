@@ -7,7 +7,9 @@
 // incoming address. lru_reg changes only at CHECK, so it is the same bit; but
 // the program ROM's freezer hands its address over on the falling edge, and
 // the 128-way lookup from it into way_reg was half a 96 MHz period, which
-// the Pocket's part missed.
+// the Pocket's part missed. And io_flush, for a save state's settle point:
+// from IDLE back to INIT, which sweeps every entry invalid as at reset, with
+// the LRU bits cleared, so two runs leave it with the same empty cache.
 
 module CaveReadCache #(
   parameter IN_ADDR_WIDTH = 20,
@@ -20,6 +22,7 @@ module CaveReadCache #(
   input                         clock,
   input                         reset,
   input                         io_enable,
+  input                         io_flush,     // in IDLE: every entry invalid again, the LRU bits cleared
   input                         io_in_rd,
   input      [IN_ADDR_WIDTH-1:0] io_in_addr,
   output     [IN_DATA_WIDTH-1:0] io_in_dout,
@@ -76,7 +79,7 @@ module CaveReadCache #(
   wire                   state_check = state_reg == STATE_CHECK;
   wire                   state_fill_wait = state_reg == STATE_FILL_WAIT;
   wire                   state_write = state_reg == STATE_WRITE;
-  wire                   start = io_enable & io_in_rd & state_idle;
+  wire                   start = io_enable & io_in_rd & state_idle & ~io_flush;
   wire                   fill_word_valid = state_fill_wait & io_out_valid;
   wire [1:0]             fill_word_index = burst_counter;
   wire                   fill_word_done =
@@ -194,7 +197,7 @@ module CaveReadCache #(
       STATE_INIT:
         next_state = (&init_counter) ? STATE_IDLE : state_reg;
       STATE_IDLE:
-        next_state = start ? STATE_CHECK : state_reg;
+        next_state = io_flush ? STATE_INIT : start ? STATE_CHECK : state_reg;
       STATE_CHECK:
         next_state = hit ? STATE_IDLE : STATE_FILL;
       STATE_FILL:
@@ -232,6 +235,8 @@ module CaveReadCache #(
     end
     else begin
       state_reg <= next_state;
+      if (state_idle & io_flush)
+        lru_reg <= {DEPTH{1'b0}};
       if (state_init)
         init_counter <= init_counter + 1'b1;
       if (fill_word_valid)

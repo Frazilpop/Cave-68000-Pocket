@@ -137,6 +137,7 @@ module GPU(
   input  [15:0]  io_paletteRam_dout,
   output [23:0]  io_rgb,
   output         io_ss_idle,
+  output         io_spriteIdle,   // the sprite processor idle: no draw running
   output         io_ss_reconstruction_ready
 `ifdef CAVE_ENABLE_DEBUG_OVERLAY
   ,
@@ -751,6 +752,7 @@ module GPU(
   assign io_systemFrameBuffer_din = systemFramebufferDinReg;
   assign io_rgb = videoRgb888;
   assign io_ss_idle = spriteProcessorIdle & ssVideoWriterIdleSystem1;
+  assign io_spriteIdle = spriteProcessorIdle;
   assign io_ss_reconstruction_ready =
     io_spriteCtrl_frameReady & ssFrameBuiltSystem1;
 `ifdef CAVE_ENABLE_DEBUG_OVERLAY

@@ -189,6 +189,14 @@ module kaneko_sdram #(
   //   3 -> CL+5
   input  logic [1:0]           rd_lat_sel,
 
+  // Cave 68000: a save state's settle point. A refresh is asked for at once,
+  // ahead of the urgent ports, and the timer starts again from 0: its
+  // precharge-all closes every bank, so two runs that come here with
+  // different rows open (and the timer anywhere) leave it with the SDRAM in
+  // the same state, if no transfer is under way in either. One refresh
+  // early is harmless; one already under way finishes, and this one follows.
+  input  logic                 ref_restart,
+
   // SDRAM device
   output logic                 sd_cke,
   output logic                 sd_cs_n,
@@ -729,6 +737,7 @@ module kaneko_sdram #(
         end
         if (!ref_pend) ref_wait <= '0;
         else if (ref_wait != ($clog2(REF_DEFER+1))'(REF_DEFER)) ref_wait <= ref_wait + 1'b1;
+        if (ref_restart) ref_cnt <= '0;
 
         for (int b = 0; b < 4; b++)
           if (rd_bank_cnt[b] != 0) rd_bank_cnt[b] <= rd_bank_cnt[b] - 1'b1;
@@ -940,6 +949,11 @@ module kaneko_sdram #(
 
           default: state <= S_IDLE;
         endcase
+        // a restart's refresh, taken at the next clock the bus is free
+        if (ref_restart) begin
+          ref_pend <= 1'b1;
+          ref_wait <= ($clog2(REF_DEFER+1))'(REF_DEFER);
+        end
       end
     end
   end

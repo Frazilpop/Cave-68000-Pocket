@@ -159,6 +159,10 @@ module Main(
   output         io_spriteFrameBufferSwap,
   output         io_layer2TileBank,      // Sailor Moon's layer 2 bank (700000 bit 0)
   input          io_ss_hold,
+  // Save states: the board frozen at the engine's clean point (the 68000's
+  // phase toggle, the IRQ latches, the pulse stretchers and the vblank's
+  // forced sprite swap held); 0 until the engine drives it
+  input          io_ss_freeze,
   input          io_ss_capture_request,
   input          io_ss_restore_enable,
   input          io_ss_restore_start,
@@ -442,7 +446,7 @@ module Main(
     _layerRegs_0_io_regs_0
   };
   wire        vblankForcedSpriteSwap =
-    videoVBlankRising & (gameIsHotdogStorm | gameIsMazinger | pauseActive);
+    videoVBlankRising & (gameIsHotdogStorm | gameIsMazinger | pauseActive) & ~io_ss_freeze;
   wire [23:0] cpuByteAddr = {_cpu_io_addr, 1'b0};
   wire [1:0]  mainRam_io_mask = {_cpu_io_uds, _cpu_io_lds};
 
@@ -477,7 +481,7 @@ module Main(
   ) coin1Pulse (
     .clock(clock),
     .reset(reset),
-    .hold(mainRamStateEnable),
+    .hold(mainRamStateEnable | io_ss_freeze),
     .state_load(mainControlRestoreWr &&
                 mainControlRestoreAddr == 32'd11),
     .state_in(mainControlRestoreData[23:0]),
@@ -492,7 +496,7 @@ module Main(
   ) coin2Pulse (
     .clock(clock),
     .reset(reset),
-    .hold(mainRamStateEnable),
+    .hold(mainRamStateEnable | io_ss_freeze),
     .state_load(mainControlRestoreWr &&
                 mainControlRestoreAddr == 32'd12),
     .state_in(mainControlRestoreData[23:0]),
@@ -507,7 +511,7 @@ module Main(
   ) servicePulse (
     .clock(clock),
     .reset(reset),
-    .hold(mainRamStateEnable),
+    .hold(mainRamStateEnable | io_ss_freeze),
     .state_load(mainControlRestoreWr &&
                 mainControlRestoreAddr == 32'd13),
     .state_in(mainControlRestoreData[28:0]),
@@ -1245,8 +1249,10 @@ module Main(
       end
       if (smEepromWrite)
         smTileBank <= _cpu_io_dout[8];
-      // 2000 us at 32 MHz from the vblank IRQ
-      if (videoVBlankRising) begin
+      // 2000 us at 32 MHz from the vblank IRQ (held by a save state's freeze)
+      if (io_ss_freeze) begin
+      end
+      else if (videoVBlankRising) begin
         smAgalletIrq <= 1'b1;
         smAgalletCount <= 16'd63999;
       end
@@ -2464,6 +2470,7 @@ module Main(
       else if (progRomResponsePendingReg && !_cpu_io_as)
         progRomResponsePendingReg <= 1'b0;
 
+      if (!io_ss_freeze) begin
       videoIrq <=
         gameIsSailormn
           ? (videoIrq | videoVBlankRising) & ~smVideoIrqClear
@@ -2481,6 +2488,7 @@ module Main(
         : gameIsMazinger
           ? (unknownIrq | videoVBlankRising) & ~mazingerUnknownIrqClear
           : _GEN_421 ? ~(_offset_T_222 == 24'h6 | _GEN_413) & _GEN_386 : ~_GEN_413 & _GEN_386;
+      end
       if (gameIsSailormn) begin
         if (smRead & ~smProgRomSelect)
           dinReg <= smReadData;
@@ -4764,15 +4772,8 @@ module Main(
     .reset                      (reset | smCpuReset),
     .io_halt                    (pauseActive),
     .io_ss_hold                 (io_ss_hold | highScoreCpuHold),
-    .io_ss_capture_request      (io_ss_capture_request),
-    .io_ss_restore_enable       (io_ss_restore_enable),
-    .io_ss_restore_start        (io_ss_restore_start),
-    .io_ss_restore_commit       (io_ss_restore_commit),
-    .io_ss_release              (io_ss_release),
-    .io_ss_capture_done         (io_ss_capture_done),
+    .io_ss_freeze               (io_ss_freeze),
     .io_ss_cpu_idle             (io_ss_cpu_idle),
-    .io_ss_restore_commit_done  (io_ss_restore_commit_done),
-    .io_ss_reconstruction_ready (io_ss_reconstruction_ready),
     .io_as                      (_cpu_io_as),
     .io_rw                      (_cpu_io_rw),
     .io_uds                     (_cpu_io_uds),
@@ -4783,9 +4784,15 @@ module Main(
     .io_fc                      (_cpu_io_fc),
     .io_addr                    (_cpu_io_addr),
     .io_din                     (cpuDin),
-    .io_dout                    (_cpu_io_dout),
-    .ssbus                      (mainSaveStateOwners[0])
+    .io_dout                    (_cpu_io_dout)
   );
+  // upstream's save state of the 68000 is gone (CaveMain68kCpu): its owner
+  // on the bus answers nothing
+  assign io_ss_capture_done = 1'b0;
+  assign io_ss_restore_commit_done = 1'b0;
+  assign io_ss_reconstruction_ready = 1'b1;
+  assign mainSaveStateOwners[0].ack = 1'b0;
+  assign mainSaveStateOwners[0].data_out = 64'd0;
   EEPROM eeprom (
     .clock         (clock),
     .reset         (reset),

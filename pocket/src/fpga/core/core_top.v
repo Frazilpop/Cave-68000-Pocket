@@ -835,6 +835,7 @@ cave_sdram #(
     .rst_n     (sdram_rst_n),
     .ready     (mem_ready),
     .rd_lat_sel(rd_lat_sel),
+    .ref_restart(1'b0),        // a save state's settle point (not yet in)
 
     .sd_cke    (dram_cke),
     .sd_cs_n   (sd_cs_n_unused),

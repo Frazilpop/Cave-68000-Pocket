@@ -152,6 +152,15 @@ module cave68000_sim (
   output wire [31:0] anz_cfg,           // the word as pocket_analogizer took it
 `endif
 
+  // save-state measurements (the board's freeze points)
+  output wire [8:0]  dbg_vpos,           // the raster's line (clk_vid)
+  output wire        dbg_draw_start,     // a sprite draw started (clk)
+  output wire        dbg_vbl_rise_cpu,   // Main's vblank rise (clk_cpu)
+  output wire        dbg_gpu_idle, dbg_fb_writes_idle, dbg_fb_clear_busy, dbg_swap_clean,
+  output wire [1:0]  dbg_spr_bank, dbg_drawn_bank,
+  output wire [2:0]  dbg_pulses,         // coin 1, coin 2, service stretchers running
+  output wire [2:0]  dbg_layer_req,      // the layers' requests into their caches
+  output wire [2:0]  dbg_tile_rd,        // and the caches' reads out to the memory
   // the 68000's bus
   output wire        dbg_as, dbg_rw, dbg_uds, dbg_lds, dbg_dtack,
   output wire [2:0]  dbg_fc,
@@ -279,6 +288,18 @@ module cave68000_sim (
   assign dbg_din   = dut.main.cpuDin;
   assign dbg_dout  = dut.main._cpu_io_dout;
   assign dbg_ipl   = dut.main._cpu_io_ipl;
+  assign dbg_vpos           = dut._videoSys_io_video_pos_y;
+  assign dbg_draw_start     = dut.videoVBlankFalling;
+  assign dbg_vbl_rise_cpu   = dut.main.videoVBlankRising;
+  assign dbg_gpu_idle       = dut.gpuIdle;
+  assign dbg_fb_writes_idle = dut.fbWritesIdle;
+  assign dbg_fb_clear_busy  = dut.spriteFrameBuffer.frameBufferDma_busy;
+  assign dbg_swap_clean     = dut.swap_clean;
+  assign dbg_spr_bank       = dut._main_io_gpuMem_sprite_regs_bank;
+  assign dbg_drawn_bank     = dut.drawn_bank;
+  assign dbg_pulses         = {dut.main.servicePulseActive, dut.main.coin2PulseActive, dut.main.coin1PulseActive};
+  assign dbg_layer_req      = {dut._xing_2_rd, dut._xing_1_rd, dut._xing_0_rd};
+  assign dbg_tile_rd        = dut.tile_rd;
   assign dbg_sprite_swap = dut._main_io_spriteFrameBufferSwap;
   assign dbg_fb_read_page = dut.spriteFrameBuffer.pageFlipper.read_index;
   assign dbg_ymz_rd   = dut._main_io_soundCtrl_ymz_rd;

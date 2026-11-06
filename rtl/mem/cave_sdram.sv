@@ -35,6 +35,7 @@ module cave_sdram #(
   input  wire                 rst_n,
   output wire                 ready,
   input  wire [1:0]           rd_lat_sel,
+  input  wire                 ref_restart,  // the refresh timer from 0 (kaneko_sdram)
 
   output wire                 sd_cke, sd_cs_n, sd_ras_n, sd_cas_n, sd_we_n,
   output wire [1:0]           sd_ba,
@@ -75,7 +76,7 @@ module cave_sdram #(
     .COL_BITS (COL_BITS), .NP (NP), .URGENT (URGENT),
     .T_RC (T_RC), .T_REFI (T_REFI), .REF_DEFER (REF_DEFER), .INIT_NOP (INIT_NOP), .ACK_HOLD (ACK_HOLD)
   ) sdram (
-    .clk (clk), .rst_n (rst_n), .ready (ready), .rd_lat_sel (rd_lat_sel),
+    .clk (clk), .rst_n (rst_n), .ready (ready), .rd_lat_sel (rd_lat_sel), .ref_restart (ref_restart),
     .sd_cke (sd_cke), .sd_cs_n (sd_cs_n), .sd_ras_n (sd_ras_n), .sd_cas_n (sd_cas_n),
     .sd_we_n (sd_we_n), .sd_ba (sd_ba), .sd_a (sd_a), .sd_dqm (sd_dqm),
     .sd_dq_o (sd_dq_o), .sd_dq_oe (sd_dq_oe), .sd_dq_i (sd_dq_i),

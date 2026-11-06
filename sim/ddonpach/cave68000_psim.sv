@@ -55,6 +55,15 @@ module cave68000_psim #(
   output wire [15:0] fb_rows_written, fb_rows_read, fb_rd_wait_max,
 
   // the 68000's bus
+  // save-state measurements (the board's freeze points)
+  output wire [8:0]  dbg_vpos,           // the raster's line (clk_vid)
+  output wire        dbg_draw_start,     // a sprite draw started (clk)
+  output wire        dbg_vbl_rise_cpu,   // Main's vblank rise (clk_cpu)
+  output wire        dbg_gpu_idle, dbg_fb_writes_idle, dbg_fb_clear_busy, dbg_swap_clean,
+  output wire [1:0]  dbg_spr_bank, dbg_drawn_bank,
+  output wire [2:0]  dbg_pulses,         // coin 1, coin 2, service stretchers running
+  output wire [2:0]  dbg_layer_req,      // the layers' requests into their caches
+  output wire [2:0]  dbg_tile_rd,        // and the caches' reads out to the memory
   output wire        dbg_as, dbg_rw, dbg_uds, dbg_lds, dbg_dtack,
   output wire [2:0]  dbg_fc,
   output wire [23:0] dbg_addr,
@@ -132,7 +141,7 @@ module cave68000_psim #(
     .T_REFI (700), .T_RC (11), .INIT_NOP (2000),
     .URGENT (7'b001_1100), .ACK_HOLD (1)
   ) sdram (
-    .clk (clk), .rst_n (!rst_por), .ready (sdram_ready), .rd_lat_sel (2'd3),
+    .clk (clk), .rst_n (!rst_por), .ready (sdram_ready), .rd_lat_sel (2'd3), .ref_restart (1'b0),
     .sd_cke (sd_cke), .sd_cs_n (sd_cs_n), .sd_ras_n (sd_ras_n), .sd_cas_n (sd_cas_n),
     .sd_we_n (sd_we_n), .sd_ba (sd_ba), .sd_a (sd_a), .sd_dqm (sd_dqm),
     .sd_dq_o (sd_dq_o), .sd_dq_oe (sd_dq_oe), .sd_dq_i (dev_dq_o),
@@ -226,6 +235,18 @@ module cave68000_psim #(
   assign dbg_din   = mem.board.main.cpuDin;
   assign dbg_dout  = mem.board.main._cpu_io_dout;
   assign dbg_ipl   = mem.board.main._cpu_io_ipl;
+  assign dbg_vpos           = mem.board._videoSys_io_video_pos_y;
+  assign dbg_draw_start     = mem.board.videoVBlankFalling;
+  assign dbg_vbl_rise_cpu   = mem.board.main.videoVBlankRising;
+  assign dbg_gpu_idle       = mem.board.gpuIdle;
+  assign dbg_fb_writes_idle = mem.board.fbWritesIdle;
+  assign dbg_fb_clear_busy  = mem.board.spriteFrameBuffer.frameBufferDma_busy;
+  assign dbg_swap_clean     = mem.board.swap_clean;
+  assign dbg_spr_bank       = mem.board._main_io_gpuMem_sprite_regs_bank;
+  assign dbg_drawn_bank     = mem.board.drawn_bank;
+  assign dbg_pulses         = {mem.board.main.servicePulseActive, mem.board.main.coin2PulseActive, mem.board.main.coin1PulseActive};
+  assign dbg_layer_req      = {mem.board._xing_2_rd, mem.board._xing_1_rd, mem.board._xing_0_rd};
+  assign dbg_tile_rd        = mem.board.tile_rd;
   assign dbg_sprite_swap  = mem.board._main_io_spriteFrameBufferSwap;
   assign dbg_fb_read_page = mem.board.spriteFrameBuffer.pageFlipper.read_index;
   assign dbg_ymz_rd   = mem.board._main_io_soundCtrl_ymz_rd;

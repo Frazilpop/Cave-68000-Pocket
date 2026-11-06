@@ -3,7 +3,7 @@
 //
 //   tb_ddonpach <set.rom> <game id> <frames> <outdir> [dump frames, comma list]
 //          [--rom-lat N] [--spr-lat N] [--fb-lat N] [--all-frames]
-//          [--trace file] [--trace-count N] [--trace-data-only]
+//          [--trace file] [--trace-count N] [--trace-data-only] [--ss-measure]
 //          [--prog file --replay N] [--wav file] [--ymz-log file] [--ymz-trace file]
 //          [--oki-log file] [--oki-samples prefix] [--z80-log file]
 //          [--press list]
@@ -109,6 +109,21 @@
 // the harness prints the word pocket_analogizer took and the clocks on which
 // the pins, the Analogizer off, differed from the template's tie-offs.
 //
+// --ss-measure writes ssm.csv, what the save states' clean point rests on:
+// a line at each sprite draw's start for the interval since the draw before
+// it – the bank that draw read and the 68000's writes into it before the
+// 013's swap (register 0x08) and after it (wr_before_swap, wr_in_window);
+// the swaps in the interval and the first one's raster line, whether in
+// vblank, whether the draw before had finished (the harness's view and
+// cave68000's swap_clean), the coin and service stretchers running, the
+// bank the registers then pointed at; the window (clk_cpu clocks from the
+// swap to this draw's start) and the swap's clocks after Main's vblank rise;
+// the draw before's length and the swap's clear (clk); and, from the last
+// vblank rise, the clk clocks to the layers' first request into their
+// caches and to the caches' first read out to the memory (-1: none in it);
+// and the clk_cpu clocks from the swap to the window's first write into that
+// bank and into any of sprite RAM.
+//
 // Built with -DPOCKET_MEM (sim/ddonpach/build.sh --pocket, binary tb_pocket)
 // the harness hosts sim/ddonpach/cave68000_psim.sv instead: the board behind
 // its Pocket adapters, on kaneko_sdram and an SDRAM model holding the image
@@ -160,6 +175,7 @@ int main(int argc, char** argv) {
     const char* trace_path = nullptr;
     long trace_count = 0;
     bool trace_data_only = false;
+    bool ss_measure = false;
     const char* prog_path = nullptr;
     int replay = -1;
     const char* wav_path = nullptr;
@@ -214,6 +230,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--trace") && i + 1 < argc)       trace_path = argv[++i];
         else if (!strcmp(argv[i], "--trace-count") && i + 1 < argc) trace_count = atol(argv[++i]);
         else if (!strcmp(argv[i], "--trace-data-only"))              trace_data_only = true;
+        else if (!strcmp(argv[i], "--ss-measure"))                   ss_measure = true;
         else if (!strcmp(argv[i], "--prog") && i + 1 < argc)        prog_path = argv[++i];
         else if (!strcmp(argv[i], "--replay") && i + 1 < argc)      replay = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc)         wav_path = argv[++i];
@@ -485,6 +502,27 @@ int main(int argc, char** argv) {
         fclose(f);
     };
 #endif
+    // --ss-measure: what the save states' clean point rests on, one line a
+    // sprite draw in ssm.csv, for the interval from the draw before it
+    FILE* ssm = ss_measure ? fopen((outdir + "/ssm.csv").c_str(), "w") : nullptr;
+    if (ssm) fprintf(ssm, "frame,drawn_bank,wr_before_swap,swaps,swap_line,swap_vb,swap_clean,swap_clean_rtl,"
+                          "pulses,bank_at_swap,wr_in_window,window_cpu,swap_from_vbl_cpu,draw_clk,clear_clk,"
+                          "layer_req_clk,tile_rd_clk,first_wr_window_cpu,first_any_wr_window_cpu\n");
+    struct {
+        bool on = false;                  // a draw seen: an interval runs
+        int bank = 0;                     // the bank that draw read
+        long wr_before = 0, wr_window = 0;
+        int swaps = 0, line = -1, vb = 0, clean = -1, clean_rtl = -1, pulses = 0, bank_sw = -1;
+        uint64_t swap_cyc = 0, draw_cyc = 0, draw_len = 0, clr_start = 0, clr_len = 0;
+        uint64_t vbl_cpu = 0;             // clk_cpu count at the last vblank rise
+        long swap_from_vbl = -1;
+        long layer_first = -1, tile_first = -1;
+        long first_win = -1, first_any = -1; uint64_t swap_cpu = 0;
+        uint64_t vb_rise = 0; bool vb_prev = true, clr_prev = false, idle_prev = true, wr_seen = false;
+        bool sw_prev = false, drawing = false;
+    } M;
+    const uint32_t spr_base = (game == 2 || game == 9 || game == 10) ? 0x500000 : 0x400000;
+    uint64_t cpu_n_all = 0;
     int loaded_frame = -1;       // --replay: the frame the loader finished in
     bool replay_done = false;
 
@@ -592,6 +630,63 @@ int main(int argc, char** argv) {
             if (t->fb_rows_written != rows_seen) { rows_seen = t->fb_rows_written; draw_end = cyc; }
         }
 #endif
+        // ---- save-state measurements: on clk, then at each clk_cpu edge
+        if (ssm) {
+            bool vb = t->vblank;
+            if (vb && !M.vb_prev) { M.vb_rise = cyc; M.layer_first = M.tile_first = -1; }
+            M.vb_prev = vb;
+            if (vb && M.layer_first < 0 && (t->dbg_layer_req & 7)) M.layer_first = (long)(cyc - M.vb_rise);
+            if (vb && M.tile_first < 0 && (t->dbg_tile_rd & 7)) M.tile_first = (long)(cyc - M.vb_rise);
+            bool clr = t->dbg_fb_clear_busy;
+            if (clr && !M.clr_prev) M.clr_start = cyc;
+            if (!clr && M.clr_prev) M.clr_len = cyc - M.clr_start;
+            M.clr_prev = clr;
+            bool idle = t->dbg_gpu_idle;
+            if (M.drawing && idle && !M.idle_prev) { M.draw_len = cyc - M.draw_cyc; M.drawing = false; }
+            M.idle_prev = idle;
+            if (t->dbg_draw_start) {
+                if (M.on) {
+                    fprintf(ssm, "%d,%d,%ld,%d,%d,%d,%d,%d,%d,%d,%ld,%llu,%ld,%llu,%llu,%ld,%ld,%ld,%ld\n", frame, M.bank,
+                            M.wr_before, M.swaps, M.line, M.vb, M.clean, M.clean_rtl, M.pulses, M.bank_sw,
+                            M.wr_window, M.swaps ? (unsigned long long)((cyc - M.swap_cyc) / 3) : 0ull,
+                            M.swap_from_vbl, (unsigned long long)M.draw_len, (unsigned long long)M.clr_len,
+                            M.layer_first, M.tile_first, M.first_win, M.first_any);
+                    fflush(ssm);
+                }
+                M.on = true; M.bank = t->dbg_spr_bank; M.wr_before = M.wr_window = 0;
+                M.swaps = 0; M.line = -1; M.vb = 0; M.clean = M.clean_rtl = -1; M.pulses = 0; M.bank_sw = -1;
+                M.swap_from_vbl = -1; M.draw_len = 0; M.clr_len = 0; M.first_win = M.first_any = -1;
+                M.draw_cyc = cyc; M.drawing = true;
+            }
+            if (cpu_rose) {
+                cpu_n_all++;
+                if (t->dbg_vbl_rise_cpu) M.vbl_cpu = cpu_n_all;
+                bool sw = t->dbg_sprite_swap;
+                if (sw && !M.sw_prev) {
+                    if (M.swaps++ == 0) {
+                        M.swap_cyc = cyc; M.line = t->dbg_vpos; M.vb = t->vblank;
+                        M.clean = t->dbg_gpu_idle && t->dbg_fb_writes_idle;
+                        M.pulses = t->dbg_pulses; M.bank_sw = t->dbg_spr_bank;
+                        M.swap_from_vbl = (long)(cpu_n_all - M.vbl_cpu); M.swap_cpu = cpu_n_all;
+                    }
+                } else if (M.swaps == 1 && M.clean_rtl < 0 && !sw && M.sw_prev)
+                    M.clean_rtl = t->dbg_swap_clean;
+                M.sw_prev = sw;
+                bool as = t->dbg_as;
+                if (!as) M.wr_seen = false;
+                else if (!M.wr_seen && t->dbg_dtack && !t->dbg_rw) {
+                    M.wr_seen = true;
+                    uint32_t a = t->dbg_addr;
+                    bool spr = M.on && a >= spr_base && a < spr_base + 0x10000;
+                    if (spr && M.swaps && M.first_any < 0) M.first_any = (long)(cpu_n_all - M.swap_cpu);
+                    if (spr && (int)((a - spr_base) >> 14) == M.bank) {
+                        if (M.swaps && M.first_win < 0) M.first_win = (long)(cpu_n_all - M.swap_cpu);
+                        (M.swaps ? M.wr_window : M.wr_before)++;
+                    }
+                }
+            }
+        }
+
         // ---- the 68000's bus, at each clk_cpu edge
         if (cpu_rose) {
             bool as = t->dbg_as;
@@ -895,6 +990,7 @@ int main(int argc, char** argv) {
 
     if (trace) fclose(trace);
     fclose(stats);
+    if (ssm) fclose(ssm);
     if (ymz_log) fclose(ymz_log);
     if (oki_log) fclose(oki_log);
     if (z80_log) fclose(z80_log);
