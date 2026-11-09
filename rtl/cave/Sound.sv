@@ -31,7 +31,14 @@ module Sound #(
   input         io_rom_0_valid,
   output [15:0] io_audio,             // held between samples
   output        io_audio_valid,       // a new sample (the chip's clock / 192)
-  output        io_overrun            // a sample was late
+  output        io_overrun,           // a sample was late
+  // save states: the YMZ280B's quiet point and word port (YMZ280B.sv)
+  output        io_ss_quiet,
+  input         io_ss_own,
+  input  [8:0]  io_ss_addr,
+  input         io_ss_we,
+  input  [15:0] io_ss_d,
+  output [15:0] io_ss_q
 );
   wire [7:0]  ymzCpuDout;
   wire [23:0] ymzRomAddr;
@@ -56,7 +63,13 @@ module Sound #(
     .io_audio_valid (io_audio_valid),
     .io_audio       (io_audio),
     .io_irq         (io_ctrl_irq),
-    .io_overrun     (io_overrun)
+    .io_overrun     (io_overrun),
+    .io_ss_quiet    (io_ss_quiet),
+    .io_ss_own      (io_ss_own),
+    .io_ss_addr     (io_ss_addr),
+    .io_ss_we       (io_ss_we),
+    .io_ss_d        (io_ss_d),
+    .io_ss_q        (io_ss_q)
   );
 
   assign io_rom_0_addr = {1'b0, ymzRomAddr};

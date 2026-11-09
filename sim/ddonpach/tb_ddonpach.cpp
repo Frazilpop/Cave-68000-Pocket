@@ -9,6 +9,8 @@
 //          [--press list]
 //          [--anz-file analogizer.bin] [--anz-raw] [--anz-pad snes|nes|db15]
 //          [--anz-cont HEX,HEX]
+//          [--state-save F FILE | --state-load FILE [--load-at F] [--resave FILE]]
+//          [--after N]
 //
 // Hosts cave68000 (through sim/ddonpach/cave68000_sim.sv, which adds the
 // region offsets and upstream's DDR burst bookkeeping) with behavioural
@@ -124,6 +126,24 @@
 // and the clk_cpu clocks from the swap to the window's first write into that
 // bank and into any of sprite RAM.
 //
+// Save states, through the board's state window (rtl/top/cave68000_state.sv):
+//   --state-save F FILE  asks for a clean point from frame F, reads the state
+//                        out (a word every 16 clk_cpu clocks) into FILE, and
+//                        lets go; FILE.tb gets the frame it let go in
+//   --state-load FILE    writes FILE into the board from frame --load-at (30)
+//   --resave FILE        (with --state-load) reads the state back before it
+//                        lets go
+//   --save2 K FILE       another save K frames after the let-go (what has
+//                        drifted between two runs, region by region)
+//   --after N            run N frames after the let-go (default 300), writing
+//                        after.txt: a line a frame from the let-go, the frame,
+//                        the picture's CRC and the sound's over every clk_cpu
+//                        clock (snd), so two runs can be compared line by line
+// The --press plan follows the saving run's frames: in the loaded run it is
+// off until the let-go, and then offset by the saving run's let-go frame
+// (FILE.tb). A save prints the frame, line, N, PC and voices playing it froze
+// with; the bus words that found no DTACK are counted.
+//
 // Built with -DPOCKET_MEM (sim/ddonpach/build.sh --pocket, binary tb_pocket)
 // the harness hosts sim/ddonpach/cave68000_psim.sv instead: the board behind
 // its Pocket adapters, on kaneko_sdram and an SDRAM model holding the image
@@ -145,6 +165,7 @@ typedef Vcave68000_psim Top;
 #else
 #include "Vcave68000_sim.h"
 typedef Vcave68000_sim Top;
+#include "Vcave68000_sim___024root.h"
 #endif
 #include "verilated.h"
 
@@ -190,6 +211,12 @@ int main(int argc, char** argv) {
     std::string anz_pad;
     unsigned anz_cont1 = 0, anz_cont2 = 0;
 #endif
+    const char* save_path = nullptr;
+    const char* load_path = nullptr;
+    const char* resave_path = nullptr;
+    const char* save2_path = nullptr;
+    int save2_k = -1;
+    int save_frame = -1, load_frame = 30, after_frames = 300;
     struct Press { int from, to, port, bit; };     // port 0 p1, 1 p2, 2 coin, 3 start, 4 service, 5 pause
     std::vector<Press> presses;
     auto parse_presses = [&](const char* list) -> bool {
@@ -246,6 +273,12 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--anz-cont") && i + 1 < argc)
             sscanf(argv[++i], "%x,%x", &anz_cont1, &anz_cont2);
 #endif
+        else if (!strcmp(argv[i], "--state-save") && i + 2 < argc) { save_frame = atoi(argv[++i]); save_path = argv[++i]; }
+        else if (!strcmp(argv[i], "--state-load") && i + 1 < argc) load_path = argv[++i];
+        else if (!strcmp(argv[i], "--load-at") && i + 1 < argc)    load_frame = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--resave") && i + 1 < argc)     resave_path = argv[++i];
+        else if (!strcmp(argv[i], "--after") && i + 1 < argc)      after_frames = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--save2") && i + 2 < argc)     { save2_k = atoi(argv[++i]); save2_path = argv[++i]; }
         else if (!strcmp(argv[i], "--press") && i + 1 < argc) {
             if (!parse_presses(argv[++i])) return 2;
         }
@@ -303,6 +336,7 @@ int main(int argc, char** argv) {
     t->rst = 1; t->rst_cpu = 1; t->rst_vid = 1; t->rom_loaded = 0;
     t->p1 = 0; t->p2 = 0; t->coin = 0; t->start = 0; t->service = 0; t->pause = 0;
     t->dsw = 0xfffb;
+    t->ss_rst = 1; t->ss_save = 0; t->ss_go = 0; t->ss_rd = 0; t->ss_wr = 0; t->ss_addr = 0; t->ss_di = 0;
     t->clk = 0; t->clk_cpu = 0; t->clk_vid = 0;
     t->eval();
 #ifdef POCKET_MEM
@@ -419,7 +453,7 @@ int main(int argc, char** argv) {
 #endif
     t->rom_loaded = 1;
     for (int i = 0; i < 64; i++) { half(0); half(1); cyc++; }
-    t->rst = 0; t->rst_cpu = 0; t->rst_vid = 0;
+    t->rst = 0; t->rst_cpu = 0; t->rst_vid = 0; t->ss_rst = 0;
 
     // ------------------------------------------------------------- video
     std::vector<uint8_t> img(320 * 240 * 3, 0);
@@ -456,7 +490,7 @@ int main(int argc, char** argv) {
     std::vector<int16_t> ym_out;
 
     // ------------------------------------------------------------- monitors
-    FILE* trace = trace_path ? fopen(trace_path, "w") : nullptr;
+    FILE* trace = (trace_path && !save_path && !load_path) ? fopen(trace_path, "w") : nullptr;
     long traced = 0;
     bool as_prev = false, have_rec = false;
     uint32_t rec_a = 0, rec_d = 0, rec_m = 0; bool rec_rd = false, rec_iack = false;
@@ -523,6 +557,147 @@ int main(int argc, char** argv) {
     } M;
     const uint32_t spr_base = (game == 2 || game == 9 || game == 10) ? 0x500000 : 0x400000;
     uint64_t cpu_n_all = 0;
+    // ------------------------------------------------------- save states
+    const int NW = 0x28000;       // the file, in words
+    std::vector<uint16_t> sbuf(NW, 0);
+    enum { W_IDLE, W_ASK, W_ASKWAIT, W_READ, W_GO, W_GOWAIT, W_WRITE, W_LGO, W_LWAIT, W_DONE } wst = W_IDLE;
+    int wk = 0, wc = 0;
+    bool reading_resave = false;
+    bool reading_save2 = false;
+    if (load_path) {
+        FILE* f = fopen(load_path, "rb");
+        if (!f) { perror(load_path); return 1; }
+        std::vector<uint8_t> b(NW * 2, 0);
+        size_t n = fread(b.data(), 1, b.size(), f);
+        fclose(f);
+        if (n != b.size()) fprintf(stderr, "state: %s is %zu bytes, not %d\n", load_path, n, NW * 2);
+        for (int k = 0; k < NW; k++) sbuf[k] = (uint16_t)(b[2 * k] << 8 | b[2 * k + 1]);
+    }
+    int lg_saved = -1;            // the saving run's frame at its let-go
+    if (load_path) {
+        std::string tb = std::string(load_path) + ".tb";
+        FILE* f = fopen(tb.c_str(), "r");
+        if (f) { if (fscanf(f, "%d", &lg_saved) != 1) lg_saved = -1; fclose(f); }
+    }
+    // the press plan's frame offset; the loaded run's plan is off until it lets go
+    int plan_offset = 0;
+    bool plan_on = !load_path;
+    auto apply_inputs = [&](int fr) {          // the inputs for frame fr, just begun
+        if (presses.empty()) return;
+        uint8_t in[6] = {0, 0, 0, 0, 0, 0};
+        if (plan_on)
+            for (auto& pr : presses)
+                if (fr - 1 >= pr.from && fr - 1 <= pr.to) in[pr.port] |= 1u << pr.bit;
+        t->p1 = in[0]; t->p2 = in[1]; t->coin = in[2]; t->start = in[3]; t->service = in[4];
+        if (replay < 0) t->pause = in[5];
+    };
+    auto crc_add = [](uint32_t c, const uint8_t* q, size_t n) {
+        c = ~c;
+        for (size_t i = 0; i < n; i++) {
+            c ^= q[i];
+            for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1)));
+        }
+        return ~c;
+    };
+    FILE* after = nullptr;
+    int after_k = 0;
+    uint32_t snd_crc = 0;
+    unsigned frz_line = 0, frz_voices = 0, frz_frame = 0;
+    bool frz_prev = false;
+    auto write_state = [&](const char* path) {
+        FILE* f = fopen(path, "wb");
+        if (!f) { perror(path); exit(1); }
+        for (int k = 0; k < NW; k++) { uint8_t b2[2] = { (uint8_t)(sbuf[k] >> 8), (uint8_t)sbuf[k] }; fwrite(b2, 1, 2, f); }
+        fclose(f);
+        unsigned pc = (unsigned)sbuf[0x62] << 16 | sbuf[0x63];
+        unsigned n = (unsigned)(sbuf[0x20] & 15) << 16 | sbuf[0x21];
+        fprintf(stderr, "state: %s: froze in frame %u, line %u, N %u, PC %06x%s, voices playing %d; "
+                "bus words with no DTACK so far %u\n",
+                path, frz_frame, frz_line, n, pc, sbuf[0x68] ? " (STOP)" : "",
+                __builtin_popcount(frz_voices), (unsigned)t->ss_nodtack);
+    };
+#ifndef POCKET_MEM
+    // FX68K_DUMP: the 68000's internal latches at the let-go, to compare two runs
+    auto fx_dump = [&](const char* tag) {
+        if (!getenv("FX68K_DUMP")) return;
+        fprintf(stderr, "fx68k %s:", tag);
+        fprintf(stderr, " Ir=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__Ir);
+        fprintf(stderr, " Irc=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__Irc);
+        fprintf(stderr, " Ird=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__Ird);
+        fprintf(stderr, " ftu=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__ftu);
+        fprintf(stderr, " microAddr=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__microAddr);
+        fprintf(stderr, " nanoAddr=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__nanoAddr);
+        fprintf(stderr, " microLatch=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__microLatch);
+        fprintf(stderr, " tState=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__tState);
+        fprintf(stderr, " Tpend=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__Tpend);
+        fprintf(stderr, " intPend=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__intPend);
+        fprintf(stderr, " inl=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__inl);
+        fprintf(stderr, " rIpl=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__rIpl);
+        fprintf(stderr, " iIpl=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__iIpl);
+        fprintf(stderr, " eCntr=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__eCntr);
+        fprintf(stderr, " rVma=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__rVma);
+        fprintf(stderr, " alue=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__alue);
+        fprintf(stderr, " pswI=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__pswI);
+        fprintf(stderr, " pswS=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__pswS);
+        fprintf(stderr, " pswT=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__pswT);
+        fprintf(stderr, " A0Err=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__A0Err);
+        fprintf(stderr, " excRst=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excRst);
+        fprintf(stderr, " Dbl=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__Dbl);
+        fprintf(stderr, " Dbh=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__Dbh);
+        fprintf(stderr, " Abl=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__Abl);
+        fprintf(stderr, " Abh=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__Abh);
+        fprintf(stderr, " Dbd=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__Dbd);
+        fprintf(stderr, " Abd=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__Abd);
+        fprintf(stderr, " Atl=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__Atl);
+        fprintf(stderr, " Ath=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__Ath);
+        fprintf(stderr, " auReg=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__auReg);
+        fprintf(stderr, " aob=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__aob);
+        fprintf(stderr, " dbin=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__dbin);
+        fprintf(stderr, " PcH=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__PcH);
+        fprintf(stderr, " PcL=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__PcL);
+        fprintf(stderr, " prenLatch=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__prenLatch);
+        fprintf(stderr, " preDbl=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__preDbl);
+        fprintf(stderr, " preDbh=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__preDbh);
+        fprintf(stderr, " preAbl=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__preAbl);
+        fprintf(stderr, " preAbh=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__preAbh);
+        fprintf(stderr, " preAbd=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__preAbd);
+        fprintf(stderr, " preDbd=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__preDbd);
+        fprintf(stderr, " aOperand=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__alu__DOT__aOperand);
+        fprintf(stderr, " dOperand=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__alu__DOT__dOperand);
+        fprintf(stderr, " aluLatch=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__alu__DOT__aluLatch);
+        fprintf(stderr, " result=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__alu__DOT__result);
+        fprintf(stderr, " pswCcr=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__alu__DOT__pswCcr);
+        fprintf(stderr, " oper=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__alu__DOT__oper);
+        fprintf(stderr, " bcdLatch=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__alu__DOT__bcdLatch);
+        fprintf(stderr, " ccrCore=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__alu__DOT__ccrCore);
+        fprintf(stderr, " dob=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__dataIo__DOT__dob);
+        fprintf(stderr, " movemRx=%llx", (unsigned long long)t->rootp->cave68000_sim__DOT__dut__DOT__main__DOT__cpu__DOT__cpu__DOT__excUnit__DOT__movemRx);
+        fprintf(stderr, "\n");
+    };
+#else
+    auto fx_dump = [&](const char*) {};
+#endif
+    auto let_go = [&]() {
+        fx_dump("let-go");
+        std::string ap = outdir + "/after.txt";
+        after = fopen(ap.c_str(), "w");
+        after_k = 0; snd_crc = 0;
+        if (after_frames > 0) frames = frame + after_frames;
+        fprintf(stderr, "state: let go at frame %d, clock %llu\n", frame, (unsigned long long)cyc);
+        if (trace_path && !trace) trace = fopen(trace_path, "w");
+        if (save_path && !load_path) {
+            std::string tb = std::string(save_path) + ".tb";
+            FILE* f = fopen(tb.c_str(), "w");
+            fprintf(f, "%d\n", frame);
+            fclose(f);
+        }
+        if (load_path) {
+            plan_on = true;
+            if (lg_saved >= 0) plan_offset = lg_saved - frame;
+            apply_inputs(frame + plan_offset);
+        }
+        wst = W_DONE;
+    };
     int loaded_frame = -1;       // --replay: the frame the loader finished in
     bool replay_done = false;
 
@@ -684,6 +859,83 @@ int main(int argc, char** argv) {
                         (M.swaps ? M.wr_window : M.wr_before)++;
                     }
                 }
+            }
+        }
+
+        // ---- the state window, a clk_cpu clock at a time (inputs for the next edge)
+        if (cpu_rose) {
+            if (after) { uint16_t sv = t->snd; uint8_t b2[2] = { (uint8_t)sv, (uint8_t)(sv >> 8) }; snd_crc = crc_add(snd_crc, b2, 2); }
+            bool fz = t->dbg_freeze;
+            if (fz && !frz_prev && wst == W_ASKWAIT) {
+                frz_line = t->dbg_vpos; frz_voices = t->dbg_voices; frz_frame = frame;
+            }
+            frz_prev = fz;
+            t->ss_save = 0; t->ss_go = 0; t->ss_rd = 0; t->ss_wr = 0;
+            switch (wst) {
+            case W_IDLE:
+                if (save_path && frame >= save_frame) { wst = W_ASK; reading_resave = false; }
+                else if (load_path && frame >= load_frame) { wst = W_WRITE; wk = 0; wc = 0; }
+                break;
+            case W_ASK:
+                t->ss_save = 1; wc = 0; wst = W_ASKWAIT; break;
+            case W_ASKWAIT:
+                if (++wc < 12) break;
+                if (t->ss_status == 3) { fprintf(stderr, "state: the save found no point (error)\n"); return 1; }
+                if (t->ss_status == 2) { wst = W_READ; wk = 0; wc = 0; }
+                break;
+            case W_READ:
+                if (wc == 0) {
+                    if (wk > 0) sbuf[wk - 1] = t->ss_do;
+                    if (wk == NW) {
+                        write_state(reading_save2 ? save2_path : reading_resave ? resave_path : save_path);
+                        if (t->ss_status == 3) { fprintf(stderr, "state: error while reading\n"); return 1; }
+                        wst = W_GO; break;
+                    }
+                    t->ss_addr = wk; t->ss_rd = 1;
+                }
+                if (++wc == 16) { wc = 0; wk++; }
+                break;
+            case W_GO:
+                t->ss_go = 1; wc = 0; wst = W_GOWAIT; break;
+            case W_GOWAIT:
+                if (++wc < 4) break;
+                if (t->ss_status == 3) { fprintf(stderr, "state: error at the let-go\n"); return 1; }
+                if (t->ss_status == 0) {
+                    if (reading_save2) { reading_save2 = false; wst = W_DONE; fprintf(stderr, "state: let go after the second save at frame %d\n", frame); }
+                    else let_go();
+                }
+                break;
+            case W_WRITE:
+                if (wc == 0) {
+                    if (wk == 20 && !t->ss_loading) {
+                        fprintf(stderr, "state: %s refused%s; the game goes on\n", load_path, t->ss_refused ? " (header)" : "");
+                        plan_on = true; wst = W_DONE; break;
+                    }
+                    if (wk == NW) { wst = W_LGO; wc = 0; break; }
+                    t->ss_addr = wk; t->ss_di = sbuf[wk]; t->ss_wr = 1;
+                }
+                if (++wc == 16) { wc = 0; wk++; }
+                break;
+            case W_LGO:
+                // TRACE_LOAD: the load's own bus (the 68000's restore) traced too
+                if (getenv("TRACE_LOAD") && trace_path && !trace) trace = fopen(trace_path, "w");
+                if (++wc < 20) break;
+                if (t->ss_status == 3) { fprintf(stderr, "state: error while loading\n"); return 1; }
+                t->ss_go = 1; wc = 0; wst = W_LWAIT; break;
+            case W_LWAIT:
+                if (++wc < 4) break;
+                if (t->ss_status == 3) { fprintf(stderr, "state: the load failed (error)\n"); return 1; }
+                if (resave_path && t->ss_status == 2 && !reading_resave) {
+                    reading_resave = true; wst = W_ASK; break;
+                }
+                if (t->ss_status == 0) let_go();
+                break;
+            case W_DONE:
+                if (save2_path && after && after_k >= save2_k && !reading_save2 && save2_k >= 0) {
+                    reading_save2 = true; save2_k = -1; wst = W_ASK;
+                }
+                break;
+            default: break;
             }
         }
 
@@ -971,16 +1223,15 @@ int main(int argc, char** argv) {
                 snd_max_f = snd_late_f = 0;
                 max_wait = 0; max_wait_addr = 0;
                 if (frame % 10 == 0) fprintf(stderr, "frame %d  cycles %llu\n", frame, (unsigned long long)cyc);
+                if (after) {
+                    fprintf(after, "%d %08x %08x\n", after_k++, crc_add(0, img.data(), img.size()), snd_crc);
+                    snd_crc = 0;
+                    fflush(after);
+                }
                 frame++;
                 // the inputs for the frame now begun, set where MAME's
                 // notifier for the one just ended sets them
-                if (!presses.empty()) {
-                    uint8_t in[6] = {0, 0, 0, 0, 0, 0};
-                    for (auto& pr : presses)
-                        if (frame - 1 >= pr.from && frame - 1 <= pr.to) in[pr.port] |= 1u << pr.bit;
-                    t->p1 = in[0]; t->p2 = in[1]; t->coin = in[2]; t->start = in[3]; t->service = in[4];
-                    if (replay < 0) t->pause = in[5];
-                }
+                apply_inputs(frame + plan_offset);
                 y = 0; x = 0;
             }
             if (!vb && prev_vb) { y = 0; x = 0; }
@@ -989,6 +1240,9 @@ int main(int argc, char** argv) {
     }
 
     if (trace) fclose(trace);
+    if (after) fclose(after);
+    if (save_path && wst != W_DONE) { fprintf(stderr, "state: the save never let go\n"); return 1; }
+    if (load_path && wst != W_DONE) { fprintf(stderr, "state: the load never let go\n"); return 1; }
     fclose(stats);
     if (ssm) fclose(ssm);
     if (ymz_log) fclose(ymz_log);

@@ -14,6 +14,7 @@ set t [file join $q ../../../third_party]
 
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $r top/cave68000_mem.sv]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $r top/cave68000.sv]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $r top/cave68000_state.sv]
 foreach f {cave_sdram.sv kaneko_sdram.sv cave_line_port.sv cave_spr_port.sv
            cave_fb_rows.sv cave_eeprom_store.sv} {
     set_global_assignment -name SYSTEMVERILOG_FILE [file join $r mem $f]

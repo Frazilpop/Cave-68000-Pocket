@@ -14,8 +14,17 @@
 // begun) waits for them, in a queue: sample n is begun at (n + 1) / rate,
 // so MAME, which brings the stream up to floor(t * rate) first, has such a
 // write land on sample n + 1, like one made between samples; the ends are
-// told after the queue is through. The save-state ports are gone (the
-// Pocket has no save states).
+// told after the queue is through. Upstream's save-state ports are gone; a
+// save state reaches the chip through io_ss_* below.
+//
+// Save states (rtl/top/cave68000_state.sv): the chip stops between samples,
+// io_ss_quiet – the voices not being played, the queue empty, no sample due
+// and no end waiting to be told. There every voice's registers and the
+// channel controller's own are in the arrays, and while io_ss_own the
+// engine reads and writes them a 16-bit word at a time at io_ss_addr (the
+// file's sound words): a voice v at 0x20 v (0-9 these registers, 0x10-0x18
+// the controller's), the chip at 0x100 (these) and 0x110 (the controller's).
+// A word written so has none of a register write's effects.
 
 // Yamaha YMZ280B: the 68000's side, the voice registers and the status.
 module YMZ280B #(
@@ -40,7 +49,13 @@ module YMZ280B #(
   output        io_audio_valid,
   output [15:0] io_audio,
   output        io_irq,
-  output        io_overrun            // a sample was not done when the next was due
+  output        io_overrun,           // a sample was not done when the next was due
+  output        io_ss_quiet,
+  input         io_ss_own,
+  input  [8:0]  io_ss_addr,
+  input         io_ss_we,
+  input  [15:0] io_ss_d,
+  output [15:0] io_ss_q
 );
   reg [7:0]  addrReg;
   reg [7:0]  dataReg;
@@ -88,6 +103,44 @@ module YMZ280B #(
   wire       restartTaken;
   wire [2:0] restartIndex;
 
+  // ---- save states: the engine's word port
+  wire [2:0]  ssV    = io_ss_addr[7:5];
+  wire        ssVoice = !io_ss_addr[8] && io_ss_addr[4:0] < 5'd10;
+  wire        ssChip  = io_ss_addr[8] && io_ss_addr[7:4] == 4'd0;
+  wire        ssWv    = io_ss_we && ssVoice;
+  wire        ssWc    = io_ss_we && ssChip;
+  reg  [15:0] ssQ;
+  wire [15:0] ccSsQ;
+  wire        ccQuiet;
+  always @(*) begin
+    ssQ = 16'h0000;
+    if (ssVoice)
+      case (io_ss_addr[3:0])
+        4'd0: ssQ = {ended[ssV], playing[ssV], restart[ssV], looping[ssV], keyOn[ssV], 2'd0, fnum[ssV]};
+        4'd1: ssQ = {level[ssV], 4'd0, pan[ssV]};
+        4'd2: ssQ = {8'd0, startAddr[ssV][23:16]};
+        4'd3: ssQ = startAddr[ssV][15:0];
+        4'd4: ssQ = {8'd0, loopStart[ssV][23:16]};
+        4'd5: ssQ = loopStart[ssV][15:0];
+        4'd6: ssQ = {8'd0, loopEnd[ssV][23:16]};
+        4'd7: ssQ = loopEnd[ssV][15:0];
+        4'd8: ssQ = {8'd0, stopAddr[ssV][23:16]};
+        4'd9: ssQ = stopAddr[ssV][15:0];
+        default: ;
+      endcase
+    else if (ssChip)
+      case (io_ss_addr[3:0])
+        4'd0: ssQ = {addrReg, dataReg};
+        4'd1: ssQ = {statusReg, irqMaskReg};
+        4'd2: ssQ = {irqEnableReg, keyOnEnableReg, tellPending, 7'd0, queueWr, queueRd};
+        default: ;
+      endcase
+    else
+      ssQ = ccSsQ;
+  end
+  assign io_ss_q = ssQ;
+  assign io_ss_quiet = ccQuiet && queueCount == 4'd0 && !tellPending;
+
   integer i;
   always @(posedge clock) begin
     if (reset) begin
@@ -110,6 +163,36 @@ module YMZ280B #(
         startAddr[i] <= 24'd0; loopStart[i] <= 24'd0;
         loopEnd[i] <= 24'd0;   stopAddr[i] <= 24'd0;
       end
+    end else if (io_ss_own) begin
+      if (ssWv)
+        case (io_ss_addr[3:0])
+          4'd0: begin
+            {ended[ssV], playing[ssV], restart[ssV], looping[ssV], keyOn[ssV]} <= io_ss_d[15:11];
+            fnum[ssV] <= io_ss_d[8:0];
+          end
+          4'd1: begin level[ssV] <= io_ss_d[15:8]; pan[ssV] <= io_ss_d[3:0]; end
+          4'd2: startAddr[ssV][23:16] <= io_ss_d[7:0];
+          4'd3: startAddr[ssV][15:0]  <= io_ss_d;
+          4'd4: loopStart[ssV][23:16] <= io_ss_d[7:0];
+          4'd5: loopStart[ssV][15:0]  <= io_ss_d;
+          4'd6: loopEnd[ssV][23:16]   <= io_ss_d[7:0];
+          4'd7: loopEnd[ssV][15:0]    <= io_ss_d;
+          4'd8: stopAddr[ssV][23:16]  <= io_ss_d[7:0];
+          4'd9: stopAddr[ssV][15:0]   <= io_ss_d;
+          default: ;
+        endcase
+      if (ssWc)
+        case (io_ss_addr[3:0])
+          4'd0: {addrReg, dataReg} <= io_ss_d;
+          4'd1: {statusReg, irqMaskReg} <= io_ss_d;
+          4'd2: begin
+            {irqEnableReg, keyOnEnableReg, tellPending} <= io_ss_d[15:13];
+            queueWr <= io_ss_d[5:3];
+            queueRd <= io_ss_d[2:0];
+            queueCount <= 4'd0;
+          end
+          default: ;
+        endcase
     end else begin
       // the channels: a voice taken back to its start, a voice at its end
       // (which stops it unless it was keyed on again since)
@@ -225,7 +308,13 @@ module YMZ280B #(
     .io_rom_addr    (io_rom_addr),
     .io_rom_dout    (io_rom_dout),
     .io_rom_wait_n  (io_rom_wait_n),
-    .io_rom_valid   (io_rom_valid)
+    .io_rom_valid   (io_rom_valid),
+    .io_ss_quiet    (ccQuiet),
+    .io_ss_own      (io_ss_own),
+    .io_ss_addr     (io_ss_addr),
+    .io_ss_we       (io_ss_we),
+    .io_ss_d        (io_ss_d),
+    .io_ss_q        (ccSsQ)
   );
 
   assign io_cpu_dout = dataReg;

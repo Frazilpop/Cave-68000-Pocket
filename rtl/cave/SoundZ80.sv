@@ -558,7 +558,15 @@ module SoundZ80 #(
     .io_sample_valid_0 (okiSv0),
     .io_sample_valid_1 (okiSv1),
     .io_sample_0       (okiS0),
-    .io_sample_1       (okiS1)
+    .io_sample_1       (okiS1),
+    // the Z80 board's save states are not built yet
+    .io_ss_quiet       (),
+    .io_ss_hold        (1'b0),
+    .io_ss_own         (1'b0),
+    .io_ss_addr        (9'd0),
+    .io_ss_we          (1'b0),
+    .io_ss_d           (16'd0),
+    .io_ss_q           ()
   );
 
   assign dbg_ym_sample = ymSample;

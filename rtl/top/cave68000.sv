@@ -146,7 +146,25 @@ module cave68000 (
   // Diagnostics, on clk_cpu: the sprite frame buffer's page swap (the 68000
   // asking for the next frame of sprites) and the 68000's address strobe
   output wire        spr_swap,
-  output wire        cpu_as
+  output wire        cpu_as,
+
+  // Save states (rtl/top/cave68000_state.sv says how), on clk_cpu: the
+  // window onto the state file, a word at a time; ss_rst is the engine's
+  // own reset (power-up's, not the board's). ss_settle (clk, a clock long)
+  // asks the platform's SDRAM for a refresh at the settle point.
+  input  wire        ss_rst,
+  input  wire        ss_save,
+  input  wire        ss_go,
+  output wire [1:0]  ss_status,
+  output wire        ss_loading,
+  output wire        ss_refused,
+  input  wire [17:0] ss_addr,
+  input  wire        ss_rd,
+  output wire [15:0] ss_do,
+  input  wire        ss_wr,
+  input  wire [15:0] ss_di,
+  output wire        ss_settle,
+  output wire [15:0] ss_nodtack       // (for the harness) bus words that found nothing
 );
 
   // ------------------------------------------------------------- the game
@@ -235,25 +253,27 @@ module cave68000 (
   assign ssMain.write = 1'b0;   assign ssMain.read = 1'b0;   assign ssMain.query = 1'b0;
 
   // ---------------------------------------------------------- save states
-  // What the save-state engine will drive, all 0 until it is in (the board's
-  // freeze points, made first and shown to change nothing):
+  // What the save-state engine (cave68000_state, below) drives:
   //   ss_freeze  clk_cpu: the board stands at the clean point – the 68000's
   //              phase toggle and enables, Main's IRQ latches, the pulse
   //              stretchers and the vblank's forced sprite swap held, the
-  //              sound paused as under the Pocket's menu
-  //   ss_own     clk_cpu: the engine has the 68000's bus; the 013's register
-  //              0x08 (the swap) is written back without swapping
+  //              sound paused as under the Pocket's menu and its output
+  //              strobe held
+  //   ss_sysrst  clk_cpu: a load's start – Main's bus logic, the 93C46 and
+  //              the sound chips reset before they are written
   //   ss_nodraw  clk: the next sprite draw is not started at vblank falling
   //   ss_flush   clk: the settle point – the five read caches emptied and
-  //              a refresh asked of the SDRAM, its timer from 0 (cave_sdram's
-  //              ref_restart, in the shell; tied off there too for now);
-  //              ss_flush_cpu the same on clk_cpu, for the Z80 board's line
-  //              cache
-  wire ss_freeze    = 1'b0;
-  wire ss_own       = 1'b0;
-  wire ss_nodraw    = 1'b0;
-  wire ss_flush     = 1'b0;
-  wire ss_flush_cpu = 1'b0;
+  //              a refresh asked of the SDRAM, its timer from 0 (ss_settle,
+  //              the platform's cave_sdram ref_restart); ss_flush_cpu the
+  //              same on clk_cpu, for the Z80 board's line cache
+  wire ss_freeze, ss_sysrst, ss_settle_cpu;
+  wire ss_nodraw    = ss_freeze;
+  wire ss_flush_cpu = ss_settle_cpu;
+  reg  ss_settle_prev;
+  always @(posedge clk) ss_settle_prev <= ss_settle_cpu;
+  wire ss_flush     = ss_settle_cpu & ~ss_settle_prev;
+  assign ss_settle  = ss_flush;
+  wire boardReset   = cpuDomainReset | ss_sysrst;
 
   // ------------------------------------------------------------- the wires
   wire [15:0]  _main_io_soundCtrl_ymz_dout;
@@ -367,10 +387,37 @@ module cave68000 (
   end
   wire videoVBlankFalling = ~videoVBlankPipe1 & videoVBlankPipe2;
 
+  // the save-state engine's wires into Main
+  wire        ss68_rst68, ss68_run68, ss68_park, ss68_parkdisp;
+  wire        ss68_atstart, ss68_atdisp, ss68_busidle;
+  wire [9:0]  ss68_uaddr;
+  wire [4:0]  ss68_rega;
+  wire [31:0] ss68_regq, ss68_regd, ss68_pc, ss68_vec_sp, ss68_vec_pc;
+  wire        ss68_regwe, ss68_srwe, ss68_miscwe, ss68_grpwe, ss68_clkwe, ss68_phasewe;
+  wire [15:0] ss68_sr, ss68_misc, ss68_grpdisp, ss68_clk;
+  wire [15:0] ss68_srd, ss68_miscd, ss68_grpd, ss68_clkd;
+  wire [1:0]  ss68_phase, ss68_phased;
+  wire        ss68_vec, ss68_bus, ss68_as, ss68_rw;
+  wire [22:0] ss68_addr, ss68_cpu_addr;
+  wire [15:0] ss68_dout, ss68_din, ss68_hold_q, ss68_hold_d;
+  wire        ss68_hold_we;
+  wire        ss68_dtack, ss68_vec3, ss68_cpu_rw, ss68_prog_busy, ss68_pulses;
+  wire [2:0]  ss68_ipl;
+  wire        ss68_vbl_rise, ss68_vbl_fall;
+  wire [271:0] ssx_regs_q;
+  wire        ssx_regs_we;
+  wire [4:0]  ssx_regs_a;
+  wire [15:0] ssx_regs_d;
+  wire [703:0] ssx_ctl_q;
+  wire        ssx_ctl_we;
+  wire [3:0]  ssx_ctl_a;
+  wire [63:0] ssx_ctl_d, ssx_eec_q, ssx_eec_d;
+  wire        ssx_eec_we;
+
   // --------------------------------------------------------------- Main
   Main main (
     .clock                                  (clk_cpu),
-    .reset                                  (cpuDomainReset),
+    .reset                                  (boardReset),
     .io_systemClock                         (clk),
     .io_systemReset                         (rst),
     .io_highScoreReset                      (rst_cpu),
@@ -517,6 +564,40 @@ module cave68000 (
     .io_layer2TileBank                      (_main_io_layer2TileBank),
     .io_ss_hold                             (1'b0),
     .io_ss_freeze                           (ss_freeze),
+    .io_cpu_pwrup                           (cpuDomainReset),
+    .io_ss68_rst68     (ss68_rst68),     .io_ss68_run68    (ss68_run68),
+    .io_ss68_park      (ss68_park),      .io_ss68_parkdisp (ss68_parkdisp),
+    .io_ss68_atstart   (ss68_atstart),   .io_ss68_atdisp   (ss68_atdisp),
+    .io_ss68_busidle   (ss68_busidle),   .io_ss68_uaddr    (ss68_uaddr),
+    .io_ss68_rega      (ss68_rega),      .io_ss68_regq     (ss68_regq),
+    .io_ss68_regwe     (ss68_regwe),     .io_ss68_regd     (ss68_regd),
+    .io_ss68_pc        (ss68_pc),        .io_ss68_sr       (ss68_sr),
+    .io_ss68_misc      (ss68_misc),      .io_ss68_grpdisp  (ss68_grpdisp),
+    .io_ss68_clk       (ss68_clk),
+    .io_ss68_srwe      (ss68_srwe),      .io_ss68_srd      (ss68_srd),
+    .io_ss68_miscwe    (ss68_miscwe),    .io_ss68_miscd    (ss68_miscd),
+    .io_ss68_grpwe     (ss68_grpwe),     .io_ss68_grpd     (ss68_grpd),
+    .io_ss68_clkwe     (ss68_clkwe),     .io_ss68_clkd     (ss68_clkd),
+    .io_ss68_phase     (ss68_phase),     .io_ss68_phase_we (ss68_phasewe),
+    .io_ss68_phase_d   (ss68_phased),
+    .io_ss68_vec       (ss68_vec),       .io_ss68_vec_sp   (ss68_vec_sp),
+    .io_ss68_vec_pc    (ss68_vec_pc),
+    .io_ss68_bus       (ss68_bus),       .io_ss68_as       (ss68_as),
+    .io_ss68_rw        (ss68_rw),        .io_ss68_addr     (ss68_addr),
+    .io_ss68_dout      (ss68_dout),      .io_ss68_din      (ss68_din),
+    .io_ss68_hold_q    (ss68_hold_q),    .io_ss68_hold_we  (ss68_hold_we),
+    .io_ss68_hold_d    (ss68_hold_d),
+    .io_ss68_dtack     (ss68_dtack),     .io_ss68_ipl      (ss68_ipl),
+    .io_ss68_vec3      (ss68_vec3),      .io_ss68_cpu_addr (ss68_cpu_addr),
+    .io_ss68_cpu_rw    (ss68_cpu_rw),    .io_ss68_prog_busy (ss68_prog_busy),
+    .io_ss68_pulses    (ss68_pulses),
+    .io_ss68_vbl_rise  (ss68_vbl_rise),  .io_ss68_vbl_fall (ss68_vbl_fall),
+    .io_ssx_regs_q     (ssx_regs_q),     .io_ssx_regs_we   (ssx_regs_we),
+    .io_ssx_regs_a     (ssx_regs_a),     .io_ssx_regs_d    (ssx_regs_d),
+    .io_ssx_ctl_q      (ssx_ctl_q),      .io_ssx_ctl_we    (ssx_ctl_we),
+    .io_ssx_ctl_a      (ssx_ctl_a),      .io_ssx_ctl_d     (ssx_ctl_d),
+    .io_ssx_eec_q      (ssx_eec_q),      .io_ssx_eec_we    (ssx_eec_we),
+    .io_ssx_eec_d      (ssx_eec_d),
     .io_ss_capture_request                  (1'b0),
     .io_ss_restore_enable                   (1'b0),
     .io_ss_restore_start                    (1'b0),
@@ -539,8 +620,9 @@ module cave68000 (
     .io_debug_palette                       ()
   );
 
-  // the 013's swap, but not while the engine writes the registers back
-  wire frameBufferSwap = _main_io_spriteFrameBufferSwap & ~ss_own;
+  // the 013's swap, or a load's (its redraw)
+  wire ssSwap;
+  wire frameBufferSwap = _main_io_spriteFrameBufferSwap | ssSwap;
   wire gpuIdle, fbWritesIdle;
 
   // --------------------------------------------- program ROM: freezer, cache
@@ -584,14 +666,18 @@ module cave68000 (
   );
 
   // ---------------------------------------------------- the 93C46's store
+  // (a save state's words go in on the board's side, as the 93C46's do)
+  wire        ssEeOwn, ssEeRd, ssEeWr;
+  wire [6:0]  ssEeAddr;
+  wire [15:0] ssEeDin;
   CaveEepromDataFreezer main_io_eeprom_freezer (
     .clock          (clk),
     .reset          (rst),
     .io_targetClock (clk_cpu),
-    .io_in_rd       (_main_io_eeprom_rd),
-    .io_in_wr       (_main_io_eeprom_wr),
-    .io_in_addr     (_main_io_eeprom_addr),
-    .io_in_din      (_main_io_eeprom_din),
+    .io_in_rd       (ssEeOwn ? ssEeRd : _main_io_eeprom_rd),
+    .io_in_wr       (ssEeOwn ? ssEeWr : _main_io_eeprom_wr),
+    .io_in_addr     (ssEeOwn ? ssEeAddr : _main_io_eeprom_addr),
+    .io_in_din      (ssEeOwn ? ssEeDin : _main_io_eeprom_din),
     .io_in_dout     (_main_io_eeprom_dout),
     .io_in_wait_n   (_main_io_eeprom_wait_n),
     .io_in_valid    (_main_io_eeprom_valid),
@@ -605,7 +691,13 @@ module cave68000 (
   );
 
   // -------------------------------------------------------------- Sound
+  // a save state's port into the chips (the Z80 board's is not built yet)
+  wire        ssSndQuiet, ssSndOwn, ssSndWe;
+  wire [8:0]  ssSndAddr;
+  wire [15:0] ssSndD, ssSndQ;
 `ifdef CAVE_Z80
+  assign ssSndQuiet = 1'b1;
+  assign ssSndQ = 16'h0000;
   // The Z80 sound board. Its ROM's first 16 KB are kept on chip, taken from
   // the loader's stream at the region's words (sound_0_rom_offset, the Z80's
   // 512 KB; the OKIs' regions follow it, so one port base serves all three).
@@ -614,7 +706,7 @@ module cave68000 (
   wire        sndLoadWr   = dl_wr && dl_addr >= sndLoadBase && sndLoadWord < 25'd8192;
   SoundZ80 sound (
     .clock          (clk_cpu),
-    .reset          (cpuDomainReset),
+    .reset          (boardReset),
     .io_pause       (pause | ss_freeze),
     .io_flush       (ss_flush_cpu),
     .io_load_clock  (clk),
@@ -648,7 +740,7 @@ module cave68000 (
   wire [7:0] okiDout0, okiDout1;
   SoundOki sound (
     .clock                 (clk_cpu),
-    .reset                 (cpuDomainReset),
+    .reset                 (boardReset),
     .io_pause              (pause | ss_freeze),
     .io_oki_0_wr           (_main_io_soundCtrl_oki_0_wr),
     .io_oki_0_din          (_main_io_soundCtrl_oki_0_din[7:0]),
@@ -670,7 +762,14 @@ module cave68000 (
     .io_sample_valid_0     (),
     .io_sample_valid_1     (),
     .io_sample_0           (),
-    .io_sample_1           ()
+    .io_sample_1           (),
+    .io_ss_quiet           (ssSndQuiet),
+    .io_ss_hold            (ss_freeze),
+    .io_ss_own             (ssSndOwn),
+    .io_ss_addr            (ssSndAddr),
+    .io_ss_we              (ssSndWe),
+    .io_ss_d               (ssSndD),
+    .io_ss_q               (ssSndQ)
   );
   assign _main_io_soundCtrl_oki_0_dout = {8'h00, okiDout0};
   assign _main_io_soundCtrl_oki_1_dout = {8'h00, okiDout1};
@@ -681,7 +780,7 @@ module cave68000 (
   assign _main_io_soundCtrl_oki_1_dout = 16'h0000;
   Sound #(.CLOCK_HZ (32000000)) sound (
     .clock                 (clk_cpu),
-    .reset                 (cpuDomainReset),
+    .reset                 (boardReset),
     .io_clock16m           (gameIndex == 4'd6),
     .io_pause              (pause | ss_freeze),
     .io_ctrl_ymz_rd        (_main_io_soundCtrl_ymz_rd),
@@ -697,7 +796,13 @@ module cave68000 (
     .io_rom_0_valid        (_sound_io_rom_0_valid),
     .io_audio              (snd),
     .io_audio_valid        (snd_sample),
-    .io_overrun            (snd_overrun)
+    .io_overrun            (snd_overrun),
+    .io_ss_quiet           (ssSndQuiet),
+    .io_ss_own             (ssSndOwn),
+    .io_ss_addr            (ssSndAddr),
+    .io_ss_we              (ssSndWe),
+    .io_ss_d               (ssSndD),
+    .io_ss_q               (ssSndQ)
   );
 `endif
 
@@ -797,6 +902,22 @@ module cave68000 (
   );
 
   // ----------------------------------------------------------------- GPU
+  // The sprite registers the draws read: Main's, or while a load draws the
+  // page on screen again (ssRedraw) the ones its last draw read; a draw
+  // starts when vblank falls, or when the load says
+  wire        ssRedraw, ssDraw;
+  wire [1:0]  ssRdBank;
+  wire [8:0]  ssRdOx, ssRdOy;
+  wire        ssRdFixed, ssRdHflip;
+  wire [8:0]  sprRegs_offset_x = ssRedraw ? ssRdOx    : _main_io_gpuMem_sprite_regs_offset_x;
+  wire [8:0]  sprRegs_offset_y = ssRedraw ? ssRdOy    : _main_io_gpuMem_sprite_regs_offset_y;
+  wire [1:0]  sprRegs_bank     = ssRedraw ? ssRdBank  : _main_io_gpuMem_sprite_regs_bank;
+  wire        sprRegs_fixed    = ssRedraw ? ssRdFixed : _main_io_gpuMem_sprite_regs_fixed;
+  wire        sprRegs_hFlip    = ssRedraw ? ssRdHflip : _main_io_gpuMem_sprite_regs_hFlip;
+  reg         ssDrawPrev;
+  always @(posedge clk) ssDrawPrev <= ssDraw;
+  wire        sprDrawStart = (videoVBlankFalling & ~ss_nodraw) | (ssDraw & ~ssDrawPrev);
+
   GPU gpu (
     .clock                               (clk),
     .reset                               (rst),
@@ -884,13 +1005,13 @@ module cave68000 (
     .io_spriteCtrl_format                (sprite_format),
     .io_spriteCtrl_pwrinst2              (gameIsPwrInst2),
     .io_gameConfig_plegends              (gameIsPlegends),
-    .io_spriteCtrl_start                 (videoVBlankFalling & ~ss_nodraw),
+    .io_spriteCtrl_start                 (sprDrawStart),
     .io_spriteCtrl_zoom                  (gameConfig_sprite_zoom),
-    .io_spriteCtrl_regs_offset_x         (_main_io_gpuMem_sprite_regs_offset_x),
-    .io_spriteCtrl_regs_offset_y         (_main_io_gpuMem_sprite_regs_offset_y),
-    .io_spriteCtrl_regs_bank             (_main_io_gpuMem_sprite_regs_bank),
-    .io_spriteCtrl_regs_fixed            (_main_io_gpuMem_sprite_regs_fixed),
-    .io_spriteCtrl_regs_hFlip            (_main_io_gpuMem_sprite_regs_hFlip),
+    .io_spriteCtrl_regs_offset_x         (sprRegs_offset_x),
+    .io_spriteCtrl_regs_offset_y         (sprRegs_offset_y),
+    .io_spriteCtrl_regs_bank             (sprRegs_bank),
+    .io_spriteCtrl_regs_fixed            (sprRegs_fixed),
+    .io_spriteCtrl_regs_hFlip            (sprRegs_hFlip),
     .io_spriteCtrl_vram_rd               (_main_io_gpuMem_sprite_vram_rd),
     .io_spriteCtrl_vram_addr             (_main_io_gpuMem_sprite_vram_addr),
     .io_spriteCtrl_vram_dout             (_main_io_gpuMem_sprite_vram_dout),
@@ -1044,7 +1165,8 @@ module cave68000 (
     .io_ddr_burstLength    (fb_burst_len),
     .io_ddr_burstDone      (fb_burst_done),
     .io_ss_idle            (),
-    .io_writes_idle        (fbWritesIdle)
+    .io_writes_idle        (fbWritesIdle),
+    .io_writePage          (fbWritePage)
   );
 
   assign spr_swap = _main_io_spriteFrameBufferSwap;
@@ -1061,20 +1183,144 @@ module cave68000 (
   reg [1:0] drawn_bank;
   reg [8:0] drawn_offset_x, drawn_offset_y;
   reg       drawn_fixed, drawn_hflip;
+  wire      fbWritePage;
   always @(posedge clk) begin
     swapPrev <= frameBufferSwap;
     if (rst)
       swap_clean <= 1'b0;
     else if (frameBufferSwap & ~swapPrev)
       swap_clean <= gpuIdle & fbWritesIdle;
-    if (videoVBlankFalling & ~ss_nodraw) begin
-      drawn_bank     <= _main_io_gpuMem_sprite_regs_bank;
-      drawn_offset_x <= _main_io_gpuMem_sprite_regs_offset_x;
-      drawn_offset_y <= _main_io_gpuMem_sprite_regs_offset_y;
-      drawn_fixed    <= _main_io_gpuMem_sprite_regs_fixed;
-      drawn_hflip    <= _main_io_gpuMem_sprite_regs_hFlip;
+    if (sprDrawStart) begin
+      drawn_bank     <= sprRegs_bank;
+      drawn_offset_x <= sprRegs_offset_x;
+      drawn_offset_y <= sprRegs_offset_y;
+      drawn_fixed    <= sprRegs_fixed;
+      drawn_hflip    <= sprRegs_hFlip;
     end
   end
+
+  // ------------------------------------------------------- the engine
+`ifdef CAVE_OKI
+  localparam [15:0] SS_BITSTREAM = 16'd1;
+`elsif CAVE_Z80
+  localparam [15:0] SS_BITSTREAM = 16'd2;
+`else
+  localparam [15:0] SS_BITSTREAM = 16'd0;
+`endif
+  cave68000_state #(.BITSTREAM (SS_BITSTREAM)) ssEngine (
+    .clk           (clk_cpu),
+    .clk_sys       (clk),
+    .rst           (ss_rst),
+    .game          (gameIndex),
+    .ss_save       (ss_save),
+    .ss_go         (ss_go),
+    .ss_status     (ss_status),
+    .ss_loading    (ss_loading),
+    .ss_refused    (ss_refused),
+    .ss_addr       (ss_addr),
+    .ss_rd         (ss_rd),
+    .ss_do         (ss_do),
+    .ss_wr         (ss_wr),
+    .ss_di         (ss_di),
+    .dl_wr         (dl_wr),
+    .dl_data       (dl_data),
+    .vbl_rise      (ss68_vbl_rise),
+    .vbl_fall      (ss68_vbl_fall),
+    .ss_park68     (ss68_park),
+    .ss_parkdisp68 (ss68_parkdisp),
+    .ss_rst68      (ss68_rst68),
+    .ss_run68      (ss68_run68),
+    .fx_atstart    (ss68_atstart),
+    .fx_atdisp     (ss68_atdisp),
+    .fx_busidle    (ss68_busidle),
+    .fx_uaddr      (ss68_uaddr),
+    .fx_regq       (ss68_regq),
+    .fx_pc         (ss68_pc),
+    .fx_sr         (ss68_sr),
+    .fx_misc       (ss68_misc),
+    .fx_grpdisp    (ss68_grpdisp),
+    .fx_clk        (ss68_clk),
+    .fx_phase      (ss68_phase),
+    .fx_rega       (ss68_rega),
+    .fx_regwe      (ss68_regwe),
+    .fx_regd       (ss68_regd),
+    .fx_srwe       (ss68_srwe),
+    .fx_miscwe     (ss68_miscwe),
+    .fx_grpwe      (ss68_grpwe),
+    .fx_clkwe      (ss68_clkwe),
+    .fx_phasewe    (ss68_phasewe),
+    .fx_srd        (ss68_srd),
+    .fx_miscd      (ss68_miscd),
+    .fx_grpd       (ss68_grpd),
+    .fx_clkd       (ss68_clkd),
+    .fx_phased     (ss68_phased),
+    .fx_hold       (ss68_hold_q),
+    .fx_holdwe     (ss68_hold_we),
+    .fx_holdd      (ss68_hold_d),
+    .ss_vec        (ss68_vec),
+    .ss_vec_sp     (ss68_vec_sp),
+    .ss_vec_pc     (ss68_vec_pc),
+    .cpu_as        (cpu_as),
+    .cpu_vec3      (ss68_vec3),
+    .cpu_ipl       (ss68_ipl),
+    .cpu_addr      (ss68_cpu_addr),
+    .cpu_rw        (ss68_cpu_rw),
+    .bus_busy      (ss68_prog_busy | _main_io_eeprom_rd | _main_io_eeprom_wr),
+    .ss_freeze     (ss_freeze),
+    .ss_sysrst     (ss_sysrst),
+    .ss_settle     (ss_settle_cpu),
+    .swap          (_main_io_spriteFrameBufferSwap),
+    .swap_clean    (swap_clean),
+    .fb_idle       (gpuIdle & fbWritesIdle),
+    .write_page    (fbWritePage),
+    .drawn_bank    (drawn_bank),
+    .drawn_ox      (drawn_offset_x),
+    .drawn_oy      (drawn_offset_y),
+    .drawn_fixed   (drawn_fixed),
+    .drawn_hflip   (drawn_hflip),
+    .pulses        (ss68_pulses),
+    .ss_swap       (ssSwap),
+    .ss_draw       (ssDraw),
+    .ss_redraw     (ssRedraw),
+    .rd_bank       (ssRdBank),
+    .rd_ox         (ssRdOx),
+    .rd_oy         (ssRdOy),
+    .rd_fixed      (ssRdFixed),
+    .rd_hflip      (ssRdHflip),
+    .ss_bus        (ss68_bus),
+    .ss_as         (ss68_as),
+    .ss_a          (ss68_addr),
+    .ss_d          (ss68_dout),
+    .ss_rw         (ss68_rw),
+    .bus_q         (ss68_din),
+    .bus_dtack     (ss68_dtack),
+    .regs_q        (ssx_regs_q),
+    .regs_we       (ssx_regs_we),
+    .regs_a        (ssx_regs_a),
+    .regs_d        (ssx_regs_d),
+    .ctl_q         (ssx_ctl_q),
+    .ctl_we        (ssx_ctl_we),
+    .ctl_a         (ssx_ctl_a),
+    .ctl_d         (ssx_ctl_d),
+    .eec_q         (ssx_eec_q),
+    .eec_we        (ssx_eec_we),
+    .eec_d         (ssx_eec_d),
+    .ee_own        (ssEeOwn),
+    .ee_rd         (ssEeRd),
+    .ee_wr         (ssEeWr),
+    .ee_a          (ssEeAddr),
+    .ee_d          (ssEeDin),
+    .ee_q          (_main_io_eeprom_dout),
+    .ee_wait_n     (_main_io_eeprom_wait_n),
+    .ee_valid      (_main_io_eeprom_valid),
+    .snd_quiet     (ssSndQuiet),
+    .snd_own       (ssSndOwn),
+    .snd_a         (ssSndAddr),
+    .snd_we        (ssSndWe),
+    .snd_d         (ssSndD),
+    .snd_q         (ssSndQ),
+    .dbg_nodtack   (ss_nodtack)
+  );
 
   // --------------------------------------------------------------- video
   assign ce_pix = _videoSys_io_video_clockEnable;

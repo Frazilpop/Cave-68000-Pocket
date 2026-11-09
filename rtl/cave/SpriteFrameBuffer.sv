@@ -43,7 +43,9 @@ module SpriteFrameBuffer(
   output        io_ss_idle,
   // no clear and no write of the blitter's waiting or going out (a save
   // state's freeze waits for it; the line reads aren't counted)
-  output        io_writes_idle
+  output        io_writes_idle,
+  // the page being drawn (the other is on screen): a save state's
+  output        io_writePage
 );
   wire        lineBuffer_wr;
   wire [6:0]  lineBuffer_addr;
@@ -247,6 +249,7 @@ module SpriteFrameBuffer(
   assign lineBufferDma_in_valid     = io_ddrRd_valid;
   assign lineBufferDma_in_burstDone = io_ddrRd_burstDone;
 
+  assign io_writePage = page_addrWrite[19];
   assign io_writes_idle = ~frameBufferDma_busy & queue_idle & ddrArbiter_idle;
   assign io_ss_idle =
     ~lineBufferDma_busy &

@@ -84,7 +84,15 @@ module ChannelController #(
   output [23:0] io_rom_addr,
   input  [7:0]  io_rom_dout,
   input         io_rom_wait_n,
-  input         io_rom_valid
+  input         io_rom_valid,
+  // save states (YMZ280B.sv says how): idle between samples, and the word
+  // port – a voice's words at 0x20 v + 0x10-0x18, the controller's at 0x110
+  output        io_ss_quiet,
+  input         io_ss_own,
+  input  [8:0]  io_ss_addr,
+  input         io_ss_we,
+  input  [15:0] io_ss_d,
+  output [15:0] io_ss_q
 );
   // ---------------------------------------------------------- the sample rate
   // clock / 192 of a 16.9344 or a 16 MHz chip, in steps of 6400 Hz of chip
@@ -221,6 +229,42 @@ module ChannelController #(
 
   wire [9:0] stepSize = (io_fnum[7:0] + 10'd1);   // ADPCM: fnum & 0xff, + 1
 
+  // ---- save states: the engine's word port
+  wire [2:0]  ssV     = io_ss_addr[7:5];
+  wire        ssVoice = !io_ss_addr[8] && io_ss_addr[4] && io_ss_addr[3:0] < 4'd9;
+  wire        ssChip  = io_ss_addr[8] && io_ss_addr[7:4] == 4'd1;
+  reg  [15:0] ssQ;
+  always @(*) begin
+    ssQ = 16'h0000;
+    if (ssVoice)
+      case (io_ss_addr[3:0])
+        4'd0: ssQ = {vSilent[ssV], vRamp[ssV], vLooped[ssV], 4'd0, vPosition[ssV][24:16]};
+        4'd1: ssQ = vPosition[ssV][15:0];
+        4'd2: ssQ = vSignal[ssV];
+        4'd3: ssQ = {1'b0, vStep[ssV]};
+        4'd4: ssQ = vLoopSignal[ssV];
+        4'd5: ssQ = {1'b0, vLoopStep[ssV]};
+        4'd6: ssQ = vPrev[ssV];
+        4'd7: ssQ = vCurr[ssV];
+        4'd8: ssQ = {6'd0, vPos[ssV]};
+        default: ;
+      endcase
+    else if (ssChip)
+      case (io_ss_addr[3:0])
+        4'd0: ssQ = rateAcc[31:16];
+        4'd1: ssQ = rateAcc[15:0];
+        4'd2: ssQ = updateCount[31:16];
+        4'd3: ssQ = updateCount[15:0];
+        4'd4: ssQ = {boundary, updateStart, 11'd0, index};
+        4'd5: ssQ = audioReg;
+        4'd6: ssQ = {3'd0, acc[28:16]};
+        4'd7: ssQ = acc[15:0];
+        default: ;
+      endcase
+  end
+  assign io_ss_q = ssQ;
+  assign io_ss_quiet = state == S_IDLE && !tickPending && !tick && !romPending;
+
   integer i;
   always @(posedge clock) begin
     if (reset) begin
@@ -242,6 +286,43 @@ module ChannelController #(
         vPrev[i] <= 16'd0;  vCurr[i] <= 16'd0;  vPos[i] <= 10'd512;  vRamp[i] <= 1'b0;
         vSilent[i] <= 1'b1;
       end
+    end else if (io_ss_own) begin
+      audioValidReg <= 1'b0;
+      overrunReg <= 1'b0;
+      if (io_ss_we && ssVoice)
+        case (io_ss_addr[3:0])
+          4'd0: begin
+            {vSilent[ssV], vRamp[ssV], vLooped[ssV]} <= io_ss_d[15:13];
+            vPosition[ssV][24:16] <= io_ss_d[8:0];
+          end
+          4'd1: vPosition[ssV][15:0] <= io_ss_d;
+          4'd2: vSignal[ssV] <= io_ss_d;
+          4'd3: vStep[ssV] <= io_ss_d[14:0];
+          4'd4: vLoopSignal[ssV] <= io_ss_d;
+          4'd5: vLoopStep[ssV] <= io_ss_d[14:0];
+          4'd6: vPrev[ssV] <= io_ss_d;
+          4'd7: vCurr[ssV] <= io_ss_d;
+          4'd8: vPos[ssV] <= io_ss_d[9:0];
+          default: ;
+        endcase
+      if (io_ss_we && ssChip)
+        case (io_ss_addr[3:0])
+          4'd0: rateAcc[31:16] <= io_ss_d;
+          4'd1: rateAcc[15:0] <= io_ss_d;
+          4'd2: updateCount[31:16] <= io_ss_d;
+          4'd3: updateCount[15:0] <= io_ss_d;
+          4'd4: begin
+            {boundary, updateStart} <= io_ss_d[15:14];
+            index <= io_ss_d[2:0];
+            state <= S_IDLE;
+            tickPending <= 1'b0;
+            romPending <= 1'b0;
+          end
+          4'd5: audioReg <= io_ss_d;
+          4'd6: acc[28:16] <= io_ss_d[12:0];
+          4'd7: acc[15:0] <= io_ss_d;
+          default: ;
+        endcase
     end else begin
       audioValidReg <= 1'b0;
       overrunReg <= 1'b0;

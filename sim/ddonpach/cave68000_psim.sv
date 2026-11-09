@@ -87,7 +87,22 @@ module cave68000_psim #(
   output wire [39:0] dbg_z80_time,       // the sound board's clock of the access (MAME's time)
   output wire        dbg_ym_sample,
   output wire [15:0] dbg_ym_left, dbg_ym_right,
-  output wire [6:0]  dbg_rom_req          // the seven read ports, for their wait counts
+  output wire [6:0]  dbg_rom_req,         // the seven read ports, for their wait counts
+  // save states: the board's window
+  input  wire        ss_rst, ss_save, ss_go,
+  output wire [1:0]  ss_status,
+  output wire        ss_loading, ss_refused,
+  input  wire [17:0] ss_addr,
+  input  wire        ss_rd,
+  output wire [15:0] ss_do,
+  input  wire        ss_wr,
+  input  wire [15:0] ss_di,
+  output wire [15:0] ss_nodtack,
+  output wire [4:0]  dbg_ss_state,
+  output wire [19:0] dbg_ss_n,
+  output wire [31:0] dbg_pc,
+  output wire        dbg_freeze,
+  output wire [7:0]  dbg_voices
 );
   localparam int unsigned AW = 25;
 
@@ -104,6 +119,7 @@ module cave68000_psim #(
   wire [15:0] xram_addr, xram_din, xram_dout;
   wire [1:0]  xram_mask;
 
+  wire ss_settle;                      // the settle point's refresh (clk)
   cave68000_mem #(.AW (AW), .SPR_PORTS (SPR_PORTS)) mem (
     .clk (clk), .rst (rst), .clk_cpu (clk_cpu), .rst_cpu (rst_cpu),
     .clk_vid (clk_vid), .rst_vid (rst_vid),
@@ -120,8 +136,24 @@ module cave68000_psim #(
     .ce_pix (ce_pix), .hs (hs), .vs (vs), .hblank (hblank), .vblank (vblank), .de (de),
     .r (r), .g (g), .b (b), .snd (snd), .snd_sample (snd_sample), .snd_overrun (snd_overrun),
     .spr_swap (), .cpu_as (), .diag_clr (1'b0), .fb_rows_written (fb_rows_written), .fb_rows_read (fb_rows_read),
-    .fb_rd_wait_max (fb_rd_wait_max)
+    .fb_rd_wait_max (fb_rd_wait_max),
+    .ss_rst (ss_rst), .ss_save (ss_save), .ss_go (ss_go), .ss_status (ss_status),
+    .ss_loading (ss_loading), .ss_refused (ss_refused), .ss_addr (ss_addr),
+    .ss_rd (ss_rd), .ss_do (ss_do), .ss_wr (ss_wr), .ss_di (ss_di),
+    .ss_settle (ss_settle), .ss_nodtack (ss_nodtack)
   );
+  assign dbg_ss_state = mem.board.ssEngine.st;
+  assign dbg_ss_n     = mem.board.ssEngine.sv_n;
+  assign dbg_pc       = mem.board.ss68_pc;
+  assign dbg_freeze   = mem.board.ss_freeze;
+`ifdef CAVE_OKI
+  assign dbg_voices   = {mem.board.sound.vPlaying[7], mem.board.sound.vPlaying[6], mem.board.sound.vPlaying[5], mem.board.sound.vPlaying[4],
+                         mem.board.sound.vPlaying[3], mem.board.sound.vPlaying[2], mem.board.sound.vPlaying[1], mem.board.sound.vPlaying[0]};
+`elsif CAVE_Z80
+  assign dbg_voices   = 8'd0;
+`else
+  assign dbg_voices   = mem.board.sound.ymz280b.playing;
+`endif
 
   // the memories' own power-on reset: the board's rst is held until they
   // are ready, so they cannot share it
@@ -141,7 +173,7 @@ module cave68000_psim #(
     .T_REFI (700), .T_RC (11), .INIT_NOP (2000),
     .URGENT (7'b001_1100), .ACK_HOLD (1)
   ) sdram (
-    .clk (clk), .rst_n (!rst_por), .ready (sdram_ready), .rd_lat_sel (2'd3), .ref_restart (1'b0),
+    .clk (clk), .rst_n (!rst_por), .ready (sdram_ready), .rd_lat_sel (2'd3), .ref_restart (ss_settle),
     .sd_cke (sd_cke), .sd_cs_n (sd_cs_n), .sd_ras_n (sd_ras_n), .sd_cas_n (sd_cas_n),
     .sd_we_n (sd_we_n), .sd_ba (sd_ba), .sd_a (sd_a), .sd_dqm (sd_dqm),
     .sd_dq_o (sd_dq_o), .sd_dq_oe (sd_dq_oe), .sd_dq_i (dev_dq_o),

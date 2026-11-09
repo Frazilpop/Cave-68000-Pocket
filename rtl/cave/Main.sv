@@ -163,6 +163,72 @@ module Main(
   // phase toggle, the IRQ latches, the pulse stretchers and the vblank's
   // forced sprite swap held); 0 until the engine drives it
   input          io_ss_freeze,
+  // the save-state engine's side (rtl/top/cave68000_state.sv): the 68000's
+  // own ports (CaveMain68kCpu), its bus, and upstream's capture and restore
+  // of Main's registers – the 17 layer and sprite registers, the control
+  // words 0-10 (the families' open-bus words, the IRQs, the bus and EEPROM
+  // pin state) – and of the 93C46's; and what it watches
+  input          io_cpu_pwrup,
+  input          io_ss68_rst68,
+  input          io_ss68_run68,
+  input          io_ss68_park,
+  input          io_ss68_parkdisp,
+  output         io_ss68_atstart,
+  output         io_ss68_atdisp,
+  output         io_ss68_busidle,
+  output [9:0]   io_ss68_uaddr,
+  input  [4:0]   io_ss68_rega,
+  output [31:0]  io_ss68_regq,
+  input          io_ss68_regwe,
+  input  [31:0]  io_ss68_regd,
+  output [31:0]  io_ss68_pc,
+  output [15:0]  io_ss68_sr,
+  output [15:0]  io_ss68_misc,
+  output [15:0]  io_ss68_grpdisp,
+  output [15:0]  io_ss68_clk,
+  input          io_ss68_srwe,
+  input  [15:0]  io_ss68_srd,
+  input          io_ss68_miscwe,
+  input  [15:0]  io_ss68_miscd,
+  input          io_ss68_grpwe,
+  input  [15:0]  io_ss68_grpd,
+  input          io_ss68_clkwe,
+  input  [15:0]  io_ss68_clkd,
+  output [1:0]   io_ss68_phase,
+  input          io_ss68_phase_we,
+  input  [1:0]   io_ss68_phase_d,
+  input          io_ss68_vec,
+  input  [31:0]  io_ss68_vec_sp,
+  input  [31:0]  io_ss68_vec_pc,
+  input          io_ss68_bus,
+  input          io_ss68_as,
+  input          io_ss68_rw,
+  input  [22:0]  io_ss68_addr,
+  input  [15:0]  io_ss68_dout,
+  output [15:0]  io_ss68_hold_q,      // the 68000's data input held under the freeze
+  input          io_ss68_hold_we,
+  input  [15:0]  io_ss68_hold_d,
+  output [15:0]  io_ss68_din,         // what a read gives the 68000
+  output         io_ss68_dtack,
+  output [2:0]   io_ss68_ipl,
+  output         io_ss68_vec3,        // the 68000's address is word 3
+  output [22:0]  io_ss68_cpu_addr,    // the bus as it goes out (the 68000's or the engine's)
+  output         io_ss68_cpu_rw,
+  output         io_ss68_prog_busy,   // a program ROM read under way
+  output         io_ss68_pulses,      // a coin or service pulse running
+  output         io_ss68_vbl_rise,
+  output         io_ss68_vbl_fall,
+  output [271:0] io_ssx_regs_q,
+  input          io_ssx_regs_we,
+  input  [4:0]   io_ssx_regs_a,
+  input  [15:0]  io_ssx_regs_d,
+  output [703:0] io_ssx_ctl_q,
+  input          io_ssx_ctl_we,
+  input  [3:0]   io_ssx_ctl_a,
+  input  [63:0]  io_ssx_ctl_d,
+  output [63:0]  io_ssx_eec_q,
+  input          io_ssx_eec_we,
+  input  [63:0]  io_ssx_eec_d,
   input          io_ss_capture_request,
   input          io_ss_restore_enable,
   input          io_ss_restore_start,
@@ -424,6 +490,14 @@ module Main(
   wire [23:0] coin2State;
   wire [28:0] serviceState;
   wire [3:0]  vblankTrackerState;
+  // upstream's capture and restore ports answer nothing here (their bus is
+  // idle); the save-state engine reads the same words and writes them back
+  assign mainControlRestoreWr   = io_ssx_ctl_we;
+  assign mainControlRestoreAddr = {28'd0, io_ssx_ctl_a};
+  assign mainControlRestoreData = io_ssx_ctl_d;
+  assign mainRegsRestoreWr      = io_ssx_regs_we;
+  assign mainRegsRestoreAddr    = {27'd0, io_ssx_regs_a};
+  assign mainRegsRestoreData    = io_ssx_regs_d;
   wire        mainControlWord10Restore =
     mainControlRestoreWr && mainControlRestoreAddr == 32'd10;
   wire [271:0] mainRegsCaptureData = {
@@ -448,6 +522,10 @@ module Main(
   wire        vblankForcedSpriteSwap =
     videoVBlankRising & (gameIsHotdogStorm | gameIsMazinger | pauseActive) & ~io_ss_freeze;
   wire [23:0] cpuByteAddr = {_cpu_io_addr, 1'b0};
+  // The open-bus words (tmp*) are not gated by game, so a save state's own
+  // bus writes (one family's RAM at an address where another keeps a word)
+  // would set them; they are restored from the control words instead.
+  wire        tmpWriteStrobe = writeStrobe & ~io_ss68_bus;
   wire [1:0]  mainRam_io_mask = {_cpu_io_uds, _cpu_io_lds};
 
   CaveVBlankTracker vblankTracker(
@@ -1849,6 +1927,12 @@ module Main(
     pauseState,
     vblankTrackerState
   };
+  assign io_ssx_ctl_q = {
+    mainControlWord10, mainControlWord9, mainControlWord8, mainControlWord7,
+    mainControlWord6, mainControlWord5, mainControlWord4, mainControlWord3,
+    mainControlWord2, mainControlWord1, mainControlWord0
+  };
+  assign io_ssx_regs_q = mainRegsCaptureData;
   wire [895:0] mainControlCaptureData = {
     {35'd0, serviceState},
     {40'd0, coin2State},
@@ -1877,9 +1961,9 @@ module Main(
     .state_enable   (mainRamStateEnable),
     .restore_enable (io_ss_restore_enable),
     .capture_data   (mainControlCaptureData),
-    .restore_wr     (mainControlRestoreWr),
-    .restore_addr   (mainControlRestoreAddr),
-    .restore_data   (mainControlRestoreData),
+    .restore_wr     (),
+    .restore_addr   (),
+    .restore_data   (),
     .blocked_access (mainControlBlockedAccess),
     .ssbus          (mainSaveStateOwners[17])
   );
@@ -2301,155 +2385,155 @@ module Main(
     gameIsHotdogStorm ? cs_213 | _cpu_io_as & (_GEN_486 | _GEN_479) : _GEN_505;
   always @(posedge clock) begin
     if (!mainRamStateEnable) begin
-    if (~cs_8 | readStrobe | ~writeStrobe) begin
+    if (~cs_8 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp <= _cpu_io_dout;
-    if (~cs_10 | readStrobe | ~writeStrobe) begin
+    if (~cs_10 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_1 <= _cpu_io_dout;
-    if (~cs_13 | readStrobe | ~writeStrobe) begin
+    if (~cs_13 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_2 <= _cpu_io_dout;
-    if (~cs_15 | readStrobe | ~writeStrobe) begin
+    if (~cs_15 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_3 <= _cpu_io_dout;
-    if (~cs_31 | readStrobe | ~writeStrobe) begin
+    if (~cs_31 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_4 <= _cpu_io_dout;
-    if (~cs_33 | readStrobe | ~writeStrobe) begin
+    if (~cs_33 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_5 <= _cpu_io_dout;
-    if (~cs_36 | readStrobe | ~writeStrobe) begin
+    if (~cs_36 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_6 <= _cpu_io_dout;
-    if (~cs_38 | readStrobe | ~writeStrobe) begin
+    if (~cs_38 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_7 <= _cpu_io_dout;
-    if (~cs_61 | readStrobe | ~writeStrobe) begin
+    if (~cs_61 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_8 <= _cpu_io_dout;
-    if (~cs_63 | readStrobe | ~writeStrobe) begin
+    if (~cs_63 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_9 <= _cpu_io_dout;
-    if (~cs_67 | readStrobe | ~writeStrobe) begin
+    if (~cs_67 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_10 <= _cpu_io_dout;
-    if (~cs_69 | readStrobe | ~writeStrobe) begin
+    if (~cs_69 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_11 <= _cpu_io_dout;
-    if (~cs_88 | readStrobe | ~writeStrobe) begin
+    if (~cs_88 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_12 <= _cpu_io_dout;
-    if (~cs_90 | readStrobe | ~writeStrobe) begin
+    if (~cs_90 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_13 <= _cpu_io_dout;
-    if (~cs_93 | readStrobe | ~writeStrobe) begin
+    if (~cs_93 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_14 <= _cpu_io_dout;
-    if (~cs_95 | readStrobe | ~writeStrobe) begin
+    if (~cs_95 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_15 <= _cpu_io_dout;
-    if (~cs_98 | readStrobe | ~writeStrobe) begin
+    if (~cs_98 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_16 <= _cpu_io_dout;
-    if (~cs_100 | readStrobe | ~writeStrobe) begin
+    if (~cs_100 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_17 <= _cpu_io_dout;
-    if (~cs_120 | readStrobe | ~writeStrobe) begin
+    if (~cs_120 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_18 <= _cpu_io_dout;
-    if (~cs_122 | readStrobe | ~writeStrobe) begin
+    if (~cs_122 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_19 <= _cpu_io_dout;
-    if (~cs_125 | readStrobe | ~writeStrobe) begin
+    if (~cs_125 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_20 <= _cpu_io_dout;
-    if (~cs_127 | readStrobe | ~writeStrobe) begin
+    if (~cs_127 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_21 <= _cpu_io_dout;
-    if (~cs_130 | readStrobe | ~writeStrobe) begin
+    if (~cs_130 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_22 <= _cpu_io_dout;
-    if (~cs_132 | readStrobe | ~writeStrobe) begin
+    if (~cs_132 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_23 <= _cpu_io_dout;
-    if (~cs_158 | readStrobe | ~writeStrobe) begin
+    if (~cs_158 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_24 <= _cpu_io_dout;
-    if (~cs_160 | readStrobe | ~writeStrobe) begin
+    if (~cs_160 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_25 <= _cpu_io_dout;
-    if (~cs_164 | readStrobe | ~writeStrobe) begin
+    if (~cs_164 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_26 <= _cpu_io_dout;
-    if (~cs_166 | readStrobe | ~writeStrobe) begin
+    if (~cs_166 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_27 <= _cpu_io_dout;
-    if (~cs_170 | readStrobe | ~writeStrobe) begin
+    if (~cs_170 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_28 <= _cpu_io_dout;
-    if (~cs_172 | readStrobe | ~writeStrobe) begin
+    if (~cs_172 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_29 <= _cpu_io_dout;
-    if (~cs_188 | readStrobe | ~writeStrobe) begin
+    if (~cs_188 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_30 <= _cpu_io_dout;
-    if (~cs_190 | readStrobe | ~writeStrobe) begin
+    if (~cs_190 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_31 <= _cpu_io_dout;
-    if (~cs_193 | readStrobe | ~writeStrobe) begin
+    if (~cs_193 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_32 <= _cpu_io_dout;
-    if (~cs_195 | readStrobe | ~writeStrobe) begin
+    if (~cs_195 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_33 <= _cpu_io_dout;
-    if (~cs_198 | readStrobe | ~writeStrobe) begin
+    if (~cs_198 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_34 <= _cpu_io_dout;
-    if (~cs_200 | readStrobe | ~writeStrobe) begin
+    if (~cs_200 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_35 <= _cpu_io_dout;
-    if (~cs_220 | readStrobe | ~writeStrobe) begin
+    if (~cs_220 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_36 <= _cpu_io_dout;
-    if (~cs_222 | readStrobe | ~writeStrobe) begin
+    if (~cs_222 | readStrobe | ~tmpWriteStrobe) begin
     end
     else
       tmp_37 <= _cpu_io_dout;
@@ -4770,6 +4854,7 @@ module Main(
   CaveMain68kCpu cpu (
     .clock                      (clock),
     .reset                      (reset | smCpuReset),
+    .io_pwrup                   (io_cpu_pwrup | smCpuReset),
     .io_halt                    (pauseActive),
     .io_ss_hold                 (io_ss_hold | highScoreCpuHold),
     .io_ss_freeze               (io_ss_freeze),
@@ -4784,8 +4869,57 @@ module Main(
     .io_fc                      (_cpu_io_fc),
     .io_addr                    (_cpu_io_addr),
     .io_din                     (cpuDin),
-    .io_dout                    (_cpu_io_dout)
+    .io_dout                    (_cpu_io_dout),
+    .io_ss_rst68                (io_ss68_rst68),
+    .io_ss_run68                (io_ss68_run68),
+    .io_ss_park                 (io_ss68_park),
+    .io_ss_parkdisp             (io_ss68_parkdisp),
+    .io_ss_atstart              (io_ss68_atstart),
+    .io_ss_atdisp               (io_ss68_atdisp),
+    .io_ss_busidle              (io_ss68_busidle),
+    .io_ss_uaddr                (io_ss68_uaddr),
+    .io_ss_rega                 (io_ss68_rega),
+    .io_ss_regq                 (io_ss68_regq),
+    .io_ss_regwe                (io_ss68_regwe),
+    .io_ss_regd                 (io_ss68_regd),
+    .io_ss_pc                   (io_ss68_pc),
+    .io_ss_sr                   (io_ss68_sr),
+    .io_ss_misc                 (io_ss68_misc),
+    .io_ss_grpdisp              (io_ss68_grpdisp),
+    .io_ss_clk                  (io_ss68_clk),
+    .io_ss_srwe                 (io_ss68_srwe),
+    .io_ss_srd                  (io_ss68_srd),
+    .io_ss_miscwe               (io_ss68_miscwe),
+    .io_ss_miscd                (io_ss68_miscd),
+    .io_ss_grpwe                (io_ss68_grpwe),
+    .io_ss_grpd                 (io_ss68_grpd),
+    .io_ss_clkwe                (io_ss68_clkwe),
+    .io_ss_clkd                 (io_ss68_clkd),
+    .io_ss_phase                (io_ss68_phase),
+    .io_ss_phase_we             (io_ss68_phase_we),
+    .io_ss_phase_d              (io_ss68_phase_d),
+    .io_ss_vec                  (io_ss68_vec),
+    .io_ss_vec_sp               (io_ss68_vec_sp),
+    .io_ss_vec_pc               (io_ss68_vec_pc),
+    .io_ss_bus                  (io_ss68_bus),
+    .io_ss_as                   (io_ss68_as),
+    .io_ss_rw                   (io_ss68_rw),
+    .io_ss_addr                 (io_ss68_addr),
+    .io_ss_dout                 (io_ss68_dout),
+    .io_ss_din                  (io_ss68_hold_q),
+    .io_ss_din_we               (io_ss68_hold_we),
+    .io_ss_din_d                (io_ss68_hold_d)
   );
+  assign io_ss68_din       = cpuDin;
+  assign io_ss68_dtack     = dtackReg;
+  assign io_ss68_ipl       = _cpu_io_ipl;
+  assign io_ss68_vec3      = _cpu_io_addr == 23'd3;
+  assign io_ss68_cpu_addr  = _cpu_io_addr;
+  assign io_ss68_cpu_rw    = _cpu_io_rw;
+  assign io_ss68_prog_busy = progRomResponsePendingReg | io_progRom_rd;
+  assign io_ss68_pulses    = coin1PulseActive | coin2PulseActive | servicePulseActive;
+  assign io_ss68_vbl_rise  = videoVBlankRising;
+  assign io_ss68_vbl_fall  = videoVBlankFalling;
   // upstream's save state of the 68000 is gone (CaveMain68kCpu): its owner
   // on the bus answers nothing
   assign io_ss_capture_done = 1'b0;
@@ -4799,6 +4933,9 @@ module Main(
     .io_ss_hold    (mainRamStateEnable),
     .io_ss_restore_enable (io_ss_restore_enable),
     .io_ss_idle    (eepromSaveStateIdle),
+    .io_ssx_q      (io_ssx_eec_q),
+    .io_ssx_we     (io_ssx_eec_we),
+    .io_ssx_d      (io_ssx_eec_d),
     .io_ssbus      (mainSaveStateOwners[19]),
     .io_mem_rd     (io_eeprom_rd),
     .io_mem_wr     (io_eeprom_wr),
@@ -5332,9 +5469,9 @@ module Main(
     .state_enable   (mainRamStateEnable),
     .restore_enable (io_ss_restore_enable),
     .capture_data   (mainRegsCaptureData),
-    .restore_wr     (mainRegsRestoreWr),
-    .restore_addr   (mainRegsRestoreAddr),
-    .restore_data   (mainRegsRestoreData),
+    .restore_wr     (),
+    .restore_addr   (),
+    .restore_data   (),
     .blocked_access (mainRegsBlockedAccess),
     .ssbus          (mainSaveStateOwners[18])
   );

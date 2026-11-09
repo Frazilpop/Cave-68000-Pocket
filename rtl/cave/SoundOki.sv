@@ -52,6 +52,13 @@
 // 00000-1ffff (the phrase table with it), its high nibble that of
 // 20000-3ffff; the chips' regions at OKI0_BASE and OKI1_BASE on the port.
 // SoundZ80 mixes the chips' samples itself; io_audio is not used there.
+//
+// Save states (rtl/top/cave68000_state.sv): the engine stops the chips
+// where the engine is idle and the queue empty (io_ss_quiet); io_ss_hold
+// (the freeze) holds the output strobe too, which io_pause leaves running.
+// While io_ss_own the engine reads and writes the state a 16-bit word at a
+// time at io_ss_addr: voice {chip, voice} at 0x10 v (0-7), the chips at
+// 0x100 (0-0x13).
 
 `default_nettype none
 
@@ -87,7 +94,14 @@ module SoundOki #(
   output reg         io_sample_valid_0,
   output reg         io_sample_valid_1,
   output reg  signed [19:0] io_sample_0,
-  output reg  signed [19:0] io_sample_1
+  output reg  signed [19:0] io_sample_1,
+  output wire        io_ss_quiet,
+  input  wire        io_ss_hold,
+  input  wire        io_ss_own,
+  input  wire [8:0]  io_ss_addr,
+  input  wire        io_ss_we,
+  input  wire [15:0] io_ss_d,
+  output reg  [15:0] io_ss_q
 );
 
   // ----------------------------------------------------------- the rates
@@ -230,6 +244,46 @@ module SoundOki #(
   wire signed [20:0] mix  = $signed(mix0[27:8]) + $signed({io_sample_1[19], io_sample_1[19:1]});
   wire [15:0] mixClamped  = (mix > 21'sd32767) ? 16'h7fff : (mix < -21'sd32768) ? 16'h8000 : mix[15:0];
 
+  // ---- save states: the engine's word port
+  wire [2:0] ssV     = io_ss_addr[6:4];
+  wire       ssVoice = !io_ss_addr[8] && !io_ss_addr[7] && io_ss_addr[3:0] < 4'd8;
+  wire       ssChip  = io_ss_addr[8] && io_ss_addr[7:5] == 3'd0 && io_ss_addr[4:0] < 5'd20;
+  always @(*) begin
+    io_ss_q = 16'h0000;
+    if (ssVoice)
+      case (io_ss_addr[2:0])
+        3'd0: io_ss_q = {vPlaying[ssV], 3'd0, vSignal[ssV]};
+        3'd1: io_ss_q = {vVolume[ssV], 4'd0, vStep[ssV]};
+        3'd2: io_ss_q = {14'd0, vBase[ssV][17:16]};
+        3'd3: io_ss_q = vBase[ssV][15:0];
+        3'd4: io_ss_q = {12'd0, vSample[ssV][19:16]};
+        3'd5: io_ss_q = vSample[ssV][15:0];
+        3'd6: io_ss_q = {12'd0, vCount[ssV][19:16]};
+        default: io_ss_q = vCount[ssV][15:0];
+      endcase
+    else if (ssChip)
+      case (io_ss_addr[4:0])
+        5'd0:  io_ss_q = {bank[0], bank[1]};
+        5'd1:  io_ss_q = {bank[2], bank[3]};
+        5'd2:  io_ss_q = {bank[4], bank[5]};
+        5'd3:  io_ss_q = {bank[6], bank[7]};
+        5'd4:  io_ss_q = {command[0], command[1], commandSet};
+        5'd5:  io_ss_q = {busy[0], busy[1], pendingStart[0], pendingStart[1]};
+        5'd6:  io_ss_q = {statusCommandSet, okiPhase, 5'd0, qWr, qRd};
+        5'd7:  io_ss_q = {11'd0, rateAcc[20:16]};
+        5'd8:  io_ss_q = rateAcc[15:0];
+        5'd9:  io_ss_q = {12'd0, outAcc[19:16]};
+        5'd10: io_ss_q = outAcc[15:0];
+        5'd11: io_ss_q = io_audio;
+        5'd12: io_ss_q = {12'd0, io_sample_0[19:16]};
+        5'd13: io_ss_q = io_sample_0[15:0];
+        5'd14: io_ss_q = {12'd0, io_sample_1[19:16]};
+        5'd15: io_ss_q = io_sample_1[15:0];
+        default: ;
+      endcase
+  end
+  assign io_ss_quiet = state == S_IDLE && qCount == 5'd0 && !romPending && !pushTick;
+
   integer i;
   always @(posedge clock) begin
     io_audio_valid <= 1'b0;
@@ -255,6 +309,45 @@ module SoundOki #(
       io_audio <= 16'h0000;
       io_sample_0 <= 20'sd0;
       io_sample_1 <= 20'sd0;
+    end else if (io_ss_own) begin
+      if (io_ss_we && ssVoice)
+        case (io_ss_addr[2:0])
+          3'd0: begin vPlaying[ssV] <= io_ss_d[15]; vSignal[ssV] <= io_ss_d[11:0]; end
+          3'd1: begin vVolume[ssV] <= io_ss_d[15:10]; vStep[ssV] <= io_ss_d[5:0]; end
+          3'd2: vBase[ssV][17:16] <= io_ss_d[1:0];
+          3'd3: vBase[ssV][15:0] <= io_ss_d;
+          3'd4: vSample[ssV][19:16] <= io_ss_d[3:0];
+          3'd5: vSample[ssV][15:0] <= io_ss_d;
+          3'd6: vCount[ssV][19:16] <= io_ss_d[3:0];
+          default: vCount[ssV][15:0] <= io_ss_d;
+        endcase
+      if (io_ss_we && ssChip)
+        case (io_ss_addr[4:0])
+          5'd0:  {bank[0], bank[1]} <= io_ss_d;
+          5'd1:  {bank[2], bank[3]} <= io_ss_d;
+          5'd2:  {bank[4], bank[5]} <= io_ss_d;
+          5'd3:  {bank[6], bank[7]} <= io_ss_d;
+          5'd4:  {command[0], command[1], commandSet} <= io_ss_d;
+          5'd5:  {busy[0], busy[1], pendingStart[0], pendingStart[1]} <= io_ss_d;
+          5'd6:  begin
+            {statusCommandSet, okiPhase} <= io_ss_d[15:13];
+            qWr <= io_ss_d[7:4];
+            qRd <= io_ss_d[3:0];
+            qCount <= 5'd0;
+            state <= S_IDLE;
+            romPending <= 1'b0;
+          end
+          5'd7:  rateAcc[20:16] <= io_ss_d[4:0];
+          5'd8:  rateAcc[15:0] <= io_ss_d;
+          5'd9:  outAcc[19:16] <= io_ss_d[3:0];
+          5'd10: outAcc[15:0] <= io_ss_d;
+          5'd11: io_audio <= io_ss_d;
+          5'd12: io_sample_0[19:16] <= io_ss_d[3:0];
+          5'd13: io_sample_0[15:0] <= io_ss_d;
+          5'd14: io_sample_1[19:16] <= io_ss_d[3:0];
+          5'd15: io_sample_1[15:0] <= io_ss_d;
+          default: ;
+        endcase
     end else begin
       // ------------------------------------------------------ the rates
       if (!io_pause) begin
@@ -262,8 +355,9 @@ module SoundOki #(
         if (tick1)
           okiPhase <= ~okiPhase;
       end
-      outAcc <= (outNext >= 20'd960000) ? outNext - 20'd960000 : outNext;
-      if (outNext >= 20'd960000) begin
+      if (!io_ss_hold)
+        outAcc <= (outNext >= 20'd960000) ? outNext - 20'd960000 : outNext;
+      if (!io_ss_hold && outNext >= 20'd960000) begin
         io_audio <= mixClamped;
         io_audio_valid <= 1'b1;
       end

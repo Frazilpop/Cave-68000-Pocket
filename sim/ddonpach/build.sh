@@ -41,7 +41,7 @@ sed 's/^typedef struct {/typedef struct packed {/' "$F/fx68k.sv" > build/fx68k/f
 tv80=rtl/tv80
 common=(--cc --exe --build -j 0 -O3 --x-assign fast --x-initial 0 --noassert
   -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN -Wno-TIMESCALEMOD
-  rtl/cave/savestate/*.sv rtl/cave/*.sv rtl/top/cave68000.sv
+  rtl/cave/savestate/*.sv rtl/cave/*.sv rtl/top/cave68000.sv rtl/top/cave68000_state.sv
   sim/models/arcadia_models.sv build/fx68k/fx68k.sv $F/fx68kAlu.sv $F/uaddrPla.sv
   $tv80/tv80_core.v $tv80/tv80_alu.v $tv80/tv80_mcode.v $tv80/tv80_reg.v)
 if [ "$oki" = 1 ]; then common+=(+define+CAVE_OKI -CFLAGS -DCAVE_OKI); fi

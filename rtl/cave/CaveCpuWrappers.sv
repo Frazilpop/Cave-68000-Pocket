@@ -6,12 +6,27 @@
 // game's stack, the SSP word and the vector overrides): it wrote into work
 // RAM under the stack pointer and needed the 68000 to take an interrupt.
 // In its place are fx68k's own save-state ports (tools/patches/
-// fx68k-state.patch), tied off until the board's engine drives them, and
-// the freeze: io_ss_freeze holds the phase toggle with both enables, so the
-// first enable after it is let go is the phase that would have come next.
+// fx68k-state.patch), driven by the board's engine (rtl/top/
+// cave68000_state.sv), and the freeze: io_ss_freeze holds the phase toggle
+// with both enables, so the first enable after it is let go is the phase
+// that would have come next, unless io_ss_run68 runs the 68000 alone for a
+// load. The phase is state too (io_ss_phase, loaded with io_ss_phase_we).
+// io_ss_rst68 holds the 68000 in its reset for a load with the phases
+// running; io_pwrup is the real reset, the only one that clears the
+// sequencer's power-up state. While io_ss_bus the engine has the bus: its
+// word cycles go out in place of the 68000's (data space, both strobes), and
+// while io_ss_vec the reset vectors are answered from the state.
+// Parked or frozen, the 68000's data input is held (io_ss_din) at the last
+// word of its last bus cycle: parked before its next T1, fx68k goes on
+// taking its prefetch and data latches (IRC, dbin) off the data input at
+// every phase 2, and once a cycle ends Main's input falls back to its last
+// RAM read, which would replace the prefetched word (gaia's EORI #2,D0
+// took its operand from it). The hold lasts until the 68000's next bus
+// cycle; a load sets the word.
 module CaveMain68kCpu (
   input         clock,
   input         reset,
+  input         io_pwrup,
   input         io_halt,
   input         io_ss_hold,
   input         io_ss_freeze,
@@ -26,7 +41,47 @@ module CaveMain68kCpu (
   output [2:0]  io_fc,
   output [22:0] io_addr,
   input  [15:0] io_din,
-  output [15:0] io_dout
+  output [15:0] io_dout,
+  // save states (the engine's; all 0 otherwise)
+  input         io_ss_rst68,
+  input         io_ss_run68,
+  input         io_ss_park,
+  input         io_ss_parkdisp,
+  output        io_ss_atstart,
+  output        io_ss_atdisp,
+  output        io_ss_busidle,
+  output [9:0]  io_ss_uaddr,
+  input  [4:0]  io_ss_rega,
+  output [31:0] io_ss_regq,
+  input         io_ss_regwe,
+  input  [31:0] io_ss_regd,
+  output [31:0] io_ss_pc,
+  output [15:0] io_ss_sr,
+  output [15:0] io_ss_misc,
+  output [15:0] io_ss_grpdisp,
+  output [15:0] io_ss_clk,
+  input         io_ss_srwe,
+  input  [15:0] io_ss_srd,
+  input         io_ss_miscwe,
+  input  [15:0] io_ss_miscd,
+  input         io_ss_grpwe,
+  input  [15:0] io_ss_grpd,
+  input         io_ss_clkwe,
+  input  [15:0] io_ss_clkd,
+  output [1:0]  io_ss_phase,
+  input         io_ss_phase_we,
+  input  [1:0]  io_ss_phase_d,
+  input         io_ss_vec,
+  input  [31:0] io_ss_vec_sp,
+  input  [31:0] io_ss_vec_pc,
+  input         io_ss_bus,
+  input         io_ss_as,
+  input         io_ss_rw,
+  input  [22:0] io_ss_addr,
+  input  [15:0] io_ss_dout,
+  output [15:0] io_ss_din,
+  input         io_ss_din_we,
+  input  [15:0] io_ss_din_d
 );
   reg phi1_enable;
   reg phi2_enable;
@@ -43,17 +98,23 @@ module CaveMain68kCpu (
   wire raw_bus_active = !raw_as_n && (!raw_uds_n || !raw_lds_n);
 
   reg ss_hold_active = 1'b0;
-  wire ss_clock_hold = ss_hold_active || (io_ss_hold && !raw_bus_active) || io_ss_freeze;
+  wire ss_stop = io_ss_freeze & ~io_ss_run68;
+  wire ss_clock_hold = ss_hold_active || (io_ss_hold && !raw_bus_active) || ss_stop;
 
   always @(posedge clock) begin
-    if (reset)
+    if (reset & ~io_ss_rst68)
       phi1_enable <= 1'b0;
-    else if (!io_ss_freeze)
+    else if (io_ss_phase_we)
+      phi1_enable <= io_ss_phase_d[0];
+    else if (!ss_stop)
       phi1_enable <= ~phi1_enable;
 
-    if (!io_ss_freeze)
+    if (io_ss_phase_we)
+      phi2_enable <= io_ss_phase_d[1];
+    else if (!ss_stop)
       phi2_enable <= phi1_enable;
   end
+  assign io_ss_phase = {phi2_enable, phi1_enable};
 
   always @(posedge clock) begin
     if (reset || !io_ss_hold)
@@ -62,21 +123,43 @@ module CaveMain68kCpu (
       ss_hold_active <= 1'b1;
   end
 
+  // a load answers the reset vectors (words 0-3) from the state
+  wire [15:0] vec_word = (raw_addr[1:0] == 2'd0) ? io_ss_vec_sp[31:16]
+                       : (raw_addr[1:0] == 2'd1) ? io_ss_vec_sp[15:0]
+                       : (raw_addr[1:0] == 2'd2) ? io_ss_vec_pc[31:16]
+                       :                           io_ss_vec_pc[15:0];
+  wire [15:0] din_live = (io_ss_vec && raw_addr[22:2] == 21'd0) ? vec_word : io_din;
+  reg         din_held = 1'b0;
+  reg  [15:0] din_hold;
+  wire        din_holding = raw_as_n & (din_held | ss_stop | io_ss_park | io_ss_parkdisp);
+  always @(posedge clock) begin
+    if (io_ss_din_we)
+      din_hold <= io_ss_din_d;
+    else if (!raw_as_n)
+      din_hold <= din_live;          // the cycle's word, to its last clock
+    if (ss_stop)
+      din_held <= 1'b1;
+    else if (!raw_as_n)
+      din_held <= 1'b0;
+  end
+  wire [15:0] cpu_din = din_holding ? din_hold : din_live;
+  assign io_ss_din = din_hold;
+
   fx68k cpu (
     .clk      (clock),
     .enPhi1   (phi1_enable && !ss_clock_hold),
     .enPhi2   (phi2_enable && !ss_clock_hold),
-    .extReset (reset),
-    .pwrUp    (reset),
+    .extReset (reset | io_ss_rst68),
+    .pwrUp    (io_pwrup),
     .HALTn    (~io_halt),
     .ASn      (raw_as_n),
     .eRWn     (raw_rw),
     .UDSn     (raw_uds_n),
     .LDSn     (raw_lds_n),
-    .DTACKn   (~io_dtack),
+    .DTACKn   (~io_dtack | io_ss_bus),
     .BERRn    (1'b1),
     .E        (),
-    .VPAn     (~io_vpa),
+    .VPAn     (~io_vpa | io_ss_bus),
     .VMAn     (),
     .BRn      (1'b1),
     .BGn      (),
@@ -90,41 +173,40 @@ module CaveMain68kCpu (
     .FC1      (raw_fc1),
     .FC2      (raw_fc2),
     .eab      (raw_addr),
-    .iEdb     (io_din),
+    .iEdb     (cpu_din),
     .oEdb     (raw_dout),
-    // the save states' ports, tied off for now
-    .ssPark     (1'b0),
-    .ssParkDisp (1'b0),
-    .ssAtStart  (),
-    .ssAtDisp   (),
-    .ssBusIdle  (),
-    .ssUaddr    (),
-    .ssRegA     (5'd0),
-    .ssRegQ     (),
-    .ssRegWe    (1'b0),
-    .ssRegD     (32'd0),
-    .ssPc       (),
-    .ssSr       (),
-    .ssMisc     (),
-    .ssGrpDisp  (),
-    .ssClk      (),
-    .ssSrWe     (1'b0),
-    .ssSrD      (16'd0),
-    .ssMiscWe   (1'b0),
-    .ssMiscD    (16'd0),
-    .ssGrpWe    (1'b0),
-    .ssGrpD     (16'd0),
-    .ssClkWe    (1'b0),
-    .ssClkD     (16'd0)
+    .ssPark     (io_ss_park),
+    .ssParkDisp (io_ss_parkdisp),
+    .ssAtStart  (io_ss_atstart),
+    .ssAtDisp   (io_ss_atdisp),
+    .ssBusIdle  (io_ss_busidle),
+    .ssUaddr    (io_ss_uaddr),
+    .ssRegA     (io_ss_rega),
+    .ssRegQ     (io_ss_regq),
+    .ssRegWe    (io_ss_regwe),
+    .ssRegD     (io_ss_regd),
+    .ssPc       (io_ss_pc),
+    .ssSr       (io_ss_sr),
+    .ssMisc     (io_ss_misc),
+    .ssGrpDisp  (io_ss_grpdisp),
+    .ssClk      (io_ss_clk),
+    .ssSrWe     (io_ss_srwe),
+    .ssSrD      (io_ss_srd),
+    .ssMiscWe   (io_ss_miscwe),
+    .ssMiscD    (io_ss_miscd),
+    .ssGrpWe    (io_ss_grpwe),
+    .ssGrpD     (io_ss_grpd),
+    .ssClkWe    (io_ss_clkwe),
+    .ssClkD     (io_ss_clkd)
   );
 
-  assign io_as = ~raw_as_n;
-  assign io_rw = raw_rw;
-  assign io_uds = ~raw_uds_n;
-  assign io_lds = ~raw_lds_n;
-  assign io_fc = {raw_fc2, raw_fc1, raw_fc0};
-  assign io_addr = raw_addr;
-  assign io_dout = raw_dout;
+  assign io_as   = io_ss_bus ? io_ss_as : ~raw_as_n;
+  assign io_rw   = io_ss_bus ? io_ss_rw : raw_rw;
+  assign io_uds  = io_ss_bus ? io_ss_as : ~raw_uds_n;
+  assign io_lds  = io_ss_bus ? io_ss_as : ~raw_lds_n;
+  assign io_fc   = io_ss_bus ? 3'b101 : {raw_fc2, raw_fc1, raw_fc0};
+  assign io_addr = io_ss_bus ? io_ss_addr : raw_addr;
+  assign io_dout = io_ss_bus ? io_ss_dout : raw_dout;
   assign io_ss_cpu_idle = io_ss_hold
                         ? (ss_hold_active && !raw_bus_active)
                         : !raw_bus_active;

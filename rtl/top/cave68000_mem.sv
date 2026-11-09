@@ -98,7 +98,22 @@ module cave68000_mem #(
   input  wire          diag_clr,         // clk: peaks back to zero
   output wire [15:0]   fb_rows_written,
   output wire [15:0]   fb_rows_read,
-  output wire [15:0]   fb_rd_wait_max    // longest a line read waited for its first row
+  output wire [15:0]   fb_rd_wait_max,   // longest a line read waited for its first row
+
+  // save states: the board's window (cave68000, cave68000_state)
+  input  wire          ss_rst,
+  input  wire          ss_save,
+  input  wire          ss_go,
+  output wire [1:0]    ss_status,
+  output wire          ss_loading,
+  output wire          ss_refused,
+  input  wire [17:0]   ss_addr,
+  input  wire          ss_rd,
+  output wire [15:0]   ss_do,
+  input  wire          ss_wr,
+  input  wire [15:0]   ss_di,
+  output wire          ss_settle,
+  output wire [15:0]   ss_nodtack
 );
 
   // ------------------------------------------------------ region offsets
@@ -176,7 +191,11 @@ module cave68000_mem #(
     .ee_dout (ee_dout), .ee_wait_n (1'b1), .ee_valid (ee_valid),
     .ce_pix (ce_pix), .hs (hs), .vs (vs), .hblank (hblank), .vblank (vblank), .de (de),
     .r (r), .g (g), .b (b), .snd (snd), .snd_sample (snd_sample), .snd_overrun (snd_overrun),
-    .spr_swap (spr_swap), .cpu_as (cpu_as)
+    .spr_swap (spr_swap), .cpu_as (cpu_as),
+    .ss_rst (ss_rst), .ss_save (ss_save), .ss_go (ss_go), .ss_status (ss_status),
+    .ss_loading (ss_loading), .ss_refused (ss_refused), .ss_addr (ss_addr),
+    .ss_rd (ss_rd), .ss_do (ss_do), .ss_wr (ss_wr), .ss_di (ss_di),
+    .ss_settle (ss_settle), .ss_nodtack (ss_nodtack)
   );
 
   // ------------------------------------------------------ the five caches

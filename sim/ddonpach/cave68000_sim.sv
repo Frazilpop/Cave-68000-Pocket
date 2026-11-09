@@ -152,6 +152,21 @@ module cave68000_sim (
   output wire [31:0] anz_cfg,           // the word as pocket_analogizer took it
 `endif
 
+  // save states: the board's window
+  input  wire        ss_rst, ss_save, ss_go,
+  output wire [1:0]  ss_status,
+  output wire        ss_loading, ss_refused,
+  input  wire [17:0] ss_addr,
+  input  wire        ss_rd,
+  output wire [15:0] ss_do,
+  input  wire        ss_wr,
+  input  wire [15:0] ss_di,
+  output wire [15:0] ss_nodtack,
+  output wire [4:0]  dbg_ss_state,
+  output wire [19:0] dbg_ss_n,
+  output wire [31:0] dbg_pc,
+  output wire        dbg_freeze,
+  output wire [7:0]  dbg_voices,         // the sound's voices playing
   // save-state measurements (the board's freeze points)
   output wire [8:0]  dbg_vpos,           // the raster's line (clk_vid)
   output wire        dbg_draw_start,     // a sprite draw started (clk)
@@ -275,8 +290,24 @@ module cave68000_sim (
     .ee_dout (ee_dout), .ee_wait_n (ee_wait_n), .ee_valid (ee_valid),
     .ce_pix (ce_pix), .hs (hs), .vs (vs), .hblank (hblank), .vblank (vblank), .de (de),
     .r (r), .g (g), .b (b), .snd (snd), .snd_sample (snd_sample), .snd_overrun (snd_overrun),
-    .spr_swap (), .cpu_as ()
+    .spr_swap (), .cpu_as (),
+    .ss_rst (ss_rst), .ss_save (ss_save), .ss_go (ss_go), .ss_status (ss_status),
+    .ss_loading (ss_loading), .ss_refused (ss_refused), .ss_addr (ss_addr),
+    .ss_rd (ss_rd), .ss_do (ss_do), .ss_wr (ss_wr), .ss_di (ss_di),
+    .ss_settle (), .ss_nodtack (ss_nodtack)
   );
+  assign dbg_ss_state = dut.ssEngine.st;
+  assign dbg_ss_n     = dut.ssEngine.sv_n;
+  assign dbg_pc       = dut.ss68_pc;
+  assign dbg_freeze   = dut.ss_freeze;
+`ifdef CAVE_OKI
+  assign dbg_voices   = {dut.sound.vPlaying[7], dut.sound.vPlaying[6], dut.sound.vPlaying[5], dut.sound.vPlaying[4],
+                         dut.sound.vPlaying[3], dut.sound.vPlaying[2], dut.sound.vPlaying[1], dut.sound.vPlaying[0]};
+`elsif CAVE_Z80
+  assign dbg_voices   = 8'd0;
+`else
+  assign dbg_voices   = dut.sound.ymz280b.playing;
+`endif
 
   assign dbg_as    = dut.main._cpu_io_as;
   assign dbg_rw    = dut.main._cpu_io_rw;

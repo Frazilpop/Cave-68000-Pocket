@@ -807,6 +807,7 @@ wire [NPS*64-1:0]      rom_dout;
 wire [1:0] rd_lat_sel = 2'd2;       // CL+2
 
 wire        sd_cs_n_unused;
+wire        ss_settle;              // the board's save-state settle point (clk)
 wire        sd_dq_oe;
 wire [15:0] sd_dq_o;
 assign dram_dq = sd_dq_oe ? sd_dq_o : 16'bZ;
@@ -835,7 +836,7 @@ cave_sdram #(
     .rst_n     (sdram_rst_n),
     .ready     (mem_ready),
     .rd_lat_sel(rd_lat_sel),
-    .ref_restart(1'b0),        // a save state's settle point (not yet in)
+    .ref_restart(ss_settle),   // a save state's settle point
 
     .sd_cke    (dram_cke),
     .sd_cs_n   (sd_cs_n_unused),
@@ -1019,7 +1020,15 @@ cave68000_mem #(.AW(SDR_AW)) u_board (
     .diag_clr   (diag_clr),
     .fb_rows_written (fb_rows_written),
     .fb_rows_read    (fb_rows_read),
-    .fb_rd_wait_max  (fb_rd_wait_max)
+    .fb_rd_wait_max  (fb_rd_wait_max),
+
+    // save states: the Pocket's side (pocket_state) is not in yet, so the
+    // engine is held in its reset and its window idle
+    .ss_rst     (1'b1),     .ss_save (1'b0),  .ss_go (1'b0),
+    .ss_status  (),         .ss_loading (),   .ss_refused (),
+    .ss_addr    (18'd0),    .ss_rd   (1'b0),  .ss_do (),
+    .ss_wr      (1'b0),     .ss_di   (16'd0),
+    .ss_settle  (ss_settle), .ss_nodtack ()
 );
 
 // ============================================================ DIAGNOSTICS

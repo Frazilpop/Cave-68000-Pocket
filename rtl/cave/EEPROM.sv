@@ -6,6 +6,11 @@ module EEPROM(
   input         reset,
   input         io_ss_hold,
   input         io_ss_restore_enable,
+  // the save-state engine's: the chip's state as upstream captures it, and
+  // a load of it (0x4545 in [63:48], as upstream's restore asks)
+  output [63:0] io_ssx_q,
+  input         io_ssx_we,
+  input  [63:0] io_ssx_d,
   output        io_ss_idle,
   cave_ssbus_if.slave io_ssbus,
   output        io_mem_rd,
@@ -216,16 +221,16 @@ module EEPROM(
       writeEnableReg <= 1'b0;
       sckPrev <= 1'b0;
     end
-    else if (ssRestoreWr && ssRestoreData[63:48] == 16'h4545) begin
-      stateReg <= ssRestoreData[47:45];
-      counterReg <= ssRestoreData[44:28];
-      addrReg <= ssRestoreData[27:22];
-      dataReg <= ssRestoreData[21:6];
-      opcodeReg <= ssRestoreData[5:4];
-      serialReg <= ssRestoreData[3];
-      writeAllReg <= ssRestoreData[2];
-      writeEnableReg <= ssRestoreData[1];
-      sckPrev <= ssRestoreData[0];
+    else if (io_ssx_we && io_ssx_d[63:48] == 16'h4545) begin
+      stateReg <= io_ssx_d[47:45];
+      counterReg <= io_ssx_d[44:28];
+      addrReg <= io_ssx_d[27:22];
+      dataReg <= io_ssx_d[21:6];
+      opcodeReg <= io_ssx_d[5:4];
+      serialReg <= io_ssx_d[3];
+      writeAllReg <= io_ssx_d[2];
+      writeEnableReg <= io_ssx_d[1];
+      sckPrev <= io_ssx_d[0];
     end
     else if (!ssStateEnable) begin
       stateReg <= stateNext;
@@ -264,6 +269,7 @@ module EEPROM(
     .ssbus          (io_ssbus)
   );
 
+  assign io_ssx_q = ssCaptureData;
   assign io_mem_rd = stateReg == STATE_READ;
   assign io_mem_wr = stateReg == STATE_WRITE;
   assign io_mem_addr = {addrReg, 1'b0};
