@@ -20,11 +20,15 @@
 # let-go. --pocket runs both on the Pocket's memories (sim/ddonpach/build.sh
 # --pocket's harness). Needs sim/ddonpach/build.sh's harnesses: the board's
 # (OBJ, default build/obj_ddonpach, build/obj_donpachi for DonPachi) or the
-# Pocket's (build/obj_pocket, build/obj_pocket_oki).
+# Pocket's (build/obj_pocket, build/obj_pocket_oki). SAVE_EXTRA and
+# LOAD_EXTRA add tb_ddonpach's own options to one run (split on spaces):
+# SAVE_EXTRA="--ymz-log DIR/ymz.txt" shows what the sound was told around
+# the freeze, "--all-frames --wav DIR/save.wav" the frames and samples to set
+# beside a run that never saved.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo"
-[ $# -ge 2 ] || { sed -n '3,24p' "$0"; exit 2; }
+[ $# -ge 2 ] || { sed -n '3,29p' "$0"; exit 2; }
 set_name=$1; frame=$2; shift 2
 press=""; after=300; resave=0; out=""; pocket=0; load_at=30
 while [ $# -gt 0 ]; do
@@ -63,11 +67,11 @@ rm -rf "$out"; mkdir -p "$out"
 pa=(); [ -n "$press" ] && pa=(--press "$press")
 
 "$tb" "$rom" $game $((frame + after + 200)) "$out/save" --state-save "$frame" "$out/state.sta" \
-    --after "$after" ${pa[@]+"${pa[@]}"} 2>&1 | grep -v '^frame ' > "$out/save.log" || true
+    --after "$after" ${pa[@]+"${pa[@]}"} ${SAVE_EXTRA:-} 2>&1 | grep -v '^frame ' > "$out/save.log" || true
 [ -f "$out/state.sta" ] || { cat "$out/save.log" | tail -5; echo "no state saved"; echo FAIL; exit 1; }
 re=(); [ $resave = 1 ] && re=(--resave "$out/resave.sta")
 "$tb" "$rom" $game 100000 "$out/load" --state-load "$out/state.sta" --load-at "$load_at" \
-    --after "$after" ${re[@]+"${re[@]}"} ${pa[@]+"${pa[@]}"} 2>&1 | grep -v '^frame ' > "$out/load.log" || true
+    --after "$after" ${re[@]+"${re[@]}"} ${pa[@]+"${pa[@]}"} ${LOAD_EXTRA:-} 2>&1 | grep -v '^frame ' > "$out/load.log" || true
 
 grep '^state:' "$out/save.log" | sed 's/^/saved:  /'
 grep '^state:' "$out/load.log" | sed 's/^/loaded: /'

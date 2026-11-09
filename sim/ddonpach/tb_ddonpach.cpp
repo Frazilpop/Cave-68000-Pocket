@@ -129,7 +129,9 @@
 // Save states, through the board's state window (rtl/top/cave68000_state.sv):
 //   --state-save F FILE  asks for a clean point from frame F, reads the state
 //                        out (a word every 16 clk_cpu clocks) into FILE, and
-//                        lets go; FILE.tb gets the frame it let go in
+//                        lets go; FILE.tb gets the frame it let go in. If no
+//                        frame qualifies in 120 the engine answers an error,
+//                        printed, and the run goes on to <frames>
 //   --state-load FILE    writes FILE into the board from frame --load-at (30)
 //   --resave FILE        (with --state-load) reads the state back before it
 //                        lets go
@@ -880,7 +882,12 @@ int main(int argc, char** argv) {
                 t->ss_save = 1; wc = 0; wst = W_ASKWAIT; break;
             case W_ASKWAIT:
                 if (++wc < 12) break;
-                if (t->ss_status == 3) { fprintf(stderr, "state: the save found no point (error)\n"); return 1; }
+                if (t->ss_status == 3) {
+                    // as the Pocket would see it: an error, and the game runs on
+                    fprintf(stderr, "state: the save found no point (error) at frame %d; the game goes on\n", frame);
+                    if (save2_path && reading_save2) return 1;
+                    plan_on = true; wst = W_DONE; break;
+                }
                 if (t->ss_status == 2) { wst = W_READ; wk = 0; wc = 0; }
                 break;
             case W_READ:
