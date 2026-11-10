@@ -99,6 +99,7 @@ module cave68000_psim #(
   input  wire [15:0] ss_di,
   output wire [15:0] ss_nodtack,
   output wire [4:0]  dbg_ss_state,
+  output wire [7:0]  dbg_ss_word,        // a window word: {busy, its bus cycle or EEPROM word under way, the EEPROM's, e_cnt}
   output wire [19:0] dbg_ss_n,
   output wire [31:0] dbg_pc,
   output wire        dbg_freeze,
@@ -143,6 +144,9 @@ module cave68000_psim #(
     .ss_settle (ss_settle), .ss_nodtack (ss_nodtack)
   );
   assign dbg_ss_state = mem.board.ssEngine.st;
+  assign dbg_ss_word  = {mem.board.ssEngine.rd_busy | mem.board.ssEngine.wr_busy,
+                         mem.board.ssEngine.b_st != 0 || mem.board.ssEngine.ee_busy,
+                         mem.board.ssEngine.ee_busy, mem.board.ssEngine.e_cnt};
   assign dbg_ss_n     = mem.board.ssEngine.sv_n;
   assign dbg_pc       = mem.board.ss68_pc;
   assign dbg_freeze   = mem.board.ss_freeze;

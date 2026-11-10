@@ -141,6 +141,20 @@
 //                        after.txt: a line a frame from the let-go, the frame,
 //                        the picture's CRC and the sound's over every clk_cpu
 //                        clock (snd), so two runs can be compared line by line
+//   --bridge             the saves and loads through the Pocket's side,
+//                        pocket/src/fpga/core/pocket_state.sv (a model of its
+//                        own, on clk_cpu and a clk_74a of 74.25 MHz), with the
+//                        commands and the 0x4 window as the Pocket's bridge
+//                        gives them: a pair of words read or written every
+//                        --bridge-period clocks of clk_74a (75, its fastest),
+//                        a pause of 40,000 after each 4 KB with the last pair
+//                        read again; --bridge-reset holds the Pocket's reset
+//                        over a load's file until after it (a wake),
+//                        --bridge-menu saves from under the menu's pause (the
+//                        menu open from 5 frames before the ask to the
+//                        let-go), --bridge-short BYTES sends only that much of
+//                        a load's file. Every window word's clocks are timed
+//                        against the engine's 13 and the slowest printed.
 // The --press plan follows the saving run's frames: in the loaded run it is
 // off until the let-go, and then offset by the saving run's let-go frame
 // (FILE.tb). A save prints the frame, line, N, PC and voices playing it froze
@@ -170,6 +184,7 @@ typedef Vcave68000_sim Top;
 #include "Vcave68000_sim___024root.h"
 #endif
 #include "verilated.h"
+#include "Vbridge.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -219,6 +234,9 @@ int main(int argc, char** argv) {
     const char* save2_path = nullptr;
     int save2_k = -1;
     int save_frame = -1, load_frame = 30, after_frames = 300;
+    bool bridge = false, br_reset = false, br_menu = false;
+    int br_period = 75;
+    long br_short = -1;
     struct Press { int from, to, port, bit; };     // port 0 p1, 1 p2, 2 coin, 3 start, 4 service, 5 pause
     std::vector<Press> presses;
     auto parse_presses = [&](const char* list) -> bool {
@@ -281,6 +299,11 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--resave") && i + 1 < argc)     resave_path = argv[++i];
         else if (!strcmp(argv[i], "--after") && i + 1 < argc)      after_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--save2") && i + 2 < argc)     { save2_k = atoi(argv[++i]); save2_path = argv[++i]; }
+        else if (!strcmp(argv[i], "--bridge"))                      bridge = true;
+        else if (!strcmp(argv[i], "--bridge-period") && i + 1 < argc) br_period = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--bridge-reset"))                br_reset = true;
+        else if (!strcmp(argv[i], "--bridge-menu"))                 br_menu = true;
+        else if (!strcmp(argv[i], "--bridge-short") && i + 1 < argc) br_short = atol(argv[++i]);
         else if (!strcmp(argv[i], "--press") && i + 1 < argc) {
             if (!parse_presses(argv[++i])) return 2;
         }
@@ -565,6 +588,24 @@ int main(int argc, char** argv) {
     enum { W_IDLE, W_ASK, W_ASKWAIT, W_READ, W_GO, W_GOWAIT, W_WRITE, W_LGO, W_LWAIT, W_DONE } wst = W_IDLE;
     int wk = 0, wc = 0;
     bool reading_resave = false;
+    // ---- --bridge: pocket_state, and the Pocket's side of it on clk_74a
+    Vbridge* br = nullptr;
+    if (bridge) {
+        br = new Vbridge;
+        br->clk_74a = 0; br->clk = 0; br->bridge_endian_little = 0; br->reset_n = 1;
+        br->bridge_rd = 0; br->bridge_wr = 0; br->savestate_start = 0; br->savestate_load = 0;
+        br->rom_loaded = 1;
+        br->eval();
+    }
+    enum { P_IDLE, P_ACK, P_POLL, P_DELAY, P_READ, P_STALL, P_WRITE, P_LRESET, P_LACK, P_LPOLL, P_WAITGO, P_DONE } ps = P_IDLE;
+    const long P_CHUNK = 4096, P_STALL_CLKS = 40000;
+    long pa = 0, pt = 0, pchunk_end = 0, p_file_bytes = 0;
+    bool pfirst = true, p_resave = false, p_reset_n = true, p_letgo_seen = false;
+    double pphase = 0;
+    std::vector<uint8_t> pfile;
+    // the window's words, timed (dbg_ss_word)
+    unsigned w_words = 0, w_slow_bus = 0, w_slow_ee = 0, w_pend_last = 0, w_err_seen = 0;
+    bool w_busy_prev = false, w_ee_word = false;
     bool reading_save2 = false;
     if (load_path) {
         FILE* f = fopen(load_path, "rb");
@@ -700,6 +741,121 @@ int main(int argc, char** argv) {
         }
         wst = W_DONE;
     };
+    // ---- --bridge: the Pocket's side, a clk_cpu clock at a time. The board's
+    // window as it stood before this edge (captured in the falling half) goes
+    // into pocket_state, its clk_74a runs the clocks that fall in this
+    // period, then its clk_cpu edge; what it drives goes to the board for the
+    // next edge. The board's reset and pause as core_top makes them.
+    struct { unsigned status = 0, loading = 0, refused = 0, d = 0; } bw;
+    auto p_clock = [&]() {
+        br->bridge_rd = 0; br->bridge_wr = 0;
+        switch (ps) {
+        case P_IDLE:
+            if (save_path && !load_path && frame >= save_frame) {
+                br->savestate_start = 1; ps = P_ACK; p_resave = false;
+                fprintf(stderr, "state: Savestate Start at frame %d\n", frame);
+            } else if (load_path && frame >= load_frame) {
+                pa = 0; pt = 0; pchunk_end = P_CHUNK;
+                p_file_bytes = br_short >= 0 ? std::min<long>(br_short & ~3L, NW * 2) : NW * 2;
+                if (br_reset) { p_reset_n = false; br->reset_n = 0; }
+                fprintf(stderr, "state: the file's %ld bytes going in at frame %d%s\n", p_file_bytes, frame,
+                        br_reset ? ", the Pocket's reset held" : "");
+                ps = P_WRITE;
+            }
+            break;
+        case P_ACK:
+            if (br->savestate_start_ack) { br->savestate_start = 0; ps = P_POLL; }
+            break;
+        case P_POLL:
+            if (br->savestate_start_err) {
+                fprintf(stderr, "state: Savestate Start answered an error at frame %d; the game goes on\n", frame);
+                plan_on = true; wst = W_DONE; ps = P_DONE; break;
+            }
+            if (br->savestate_start_ok) {
+                pfile.assign(NW * 2, 0); pa = 0; pt = 0; pfirst = true; pchunk_end = P_CHUNK;
+                ps = P_DELAY;
+            }
+            break;
+        case P_DELAY:
+            if (++pt == 20000) { pt = 0; ps = P_READ; }
+            break;
+        case P_READ:
+            // a pair: its address, the bus's value a few clocks on (what the
+            // read before fetched), then this read's strobe
+            if (pt == 0) br->bridge_addr = 0x40000000 + pa;
+            if (pt == 4 && !pfirst) {
+                uint32_t d = br->bridge_rd_data; long o = pa - 4;
+                pfile[o] = d >> 24; pfile[o + 1] = d >> 16; pfile[o + 2] = d >> 8; pfile[o + 3] = d;
+            }
+            if (pt == 5) br->bridge_rd = 1;
+            if (++pt == br_period) {
+                pt = 0; pfirst = false;
+                if (pa >= NW * 2) {
+                    for (int k = 0; k < NW; k++) sbuf[k] = (uint16_t)(pfile[2 * k] << 8 | pfile[2 * k + 1]);
+                    write_state(p_resave ? resave_path : save_path);
+                    ps = P_WAITGO;
+                }
+                else if (pa == pchunk_end) { ps = P_STALL; pt = 0; }
+                else pa += 4;
+            }
+            break;
+        case P_STALL:
+            // a chunk gone to the card: the next starts with the pair just read, again
+            if (++pt >= P_STALL_CLKS) { pt = 0; pfirst = true; pchunk_end += P_CHUNK; ps = P_READ; }
+            break;
+        case P_WRITE:
+            if (pt == 0) {
+                br->bridge_addr = 0x40000000 + pa;
+                br->bridge_wr_data = (uint32_t)(sbuf[pa / 2] << 16 | sbuf[pa / 2 + 1]);
+            }
+            if (pt == 5) br->bridge_wr = 1;
+            if (++pt == br_period) {
+                pt = 0; pa += 4;
+                if (pa >= p_file_bytes) { ps = br_reset ? P_LRESET : P_LACK; br->savestate_load = br_reset ? 0 : 1; }
+                else if (pa == pchunk_end) { pchunk_end += P_CHUNK; pt = -P_STALL_CLKS; }
+            }
+            break;
+        case P_LRESET:
+            // the Pocket's reset let go before Savestate Load
+            if (++pt == 2000) { p_reset_n = true; br->reset_n = 1; }
+            if (pt == 4000) { pt = 0; br->savestate_load = 1; ps = P_LACK; }
+            break;
+        case P_LACK:
+            if (br->savestate_load_ack) { br->savestate_load = 0; ps = P_LPOLL; }
+            break;
+        case P_LPOLL:
+            if (br->savestate_load_err) {
+                fprintf(stderr, "state: Savestate Load answered an error at frame %d%s; the game goes on\n", frame,
+                        t->ss_refused ? " (the header refused)" : "");
+                plan_on = true; wst = W_DONE; ps = P_DONE;
+            }
+            else if (br->savestate_load_ok) {
+                if (resave_path) { br->savestate_start = 1; ps = P_ACK; p_resave = true; }
+                else ps = P_WAITGO;
+            }
+            break;
+        default: break;
+        }
+        br->clk_74a = 1; br->eval();
+        br->clk_74a = 0; br->eval();
+    };
+    bool br_abort_seen = false;
+    auto p_step = [&]() {
+        for (pphase += 74.25 / 32.0; pphase >= 1; pphase -= 1) p_clock();
+        br->ss_status = bw.status; br->ss_loading = bw.loading; br->ss_refused = bw.refused; br->ss_do = bw.d;
+        br->clk = 1; br->eval();
+        br->clk = 0; br->eval();
+        t->ss_save = br->ss_save; t->ss_go = br->ss_go; t->ss_addr = br->ss_addr;
+        t->ss_rd = br->ss_rd; t->ss_wr = br->ss_wr; t->ss_di = br->ss_di;
+        bool rst = (!p_reset_n && !br->hold_reset) || br->abort_rst;
+        t->rst = rst; t->rst_cpu = rst; t->rst_vid = rst; t->ss_rst = br->abort_rst;
+        if (br->abort_rst && !br_abort_seen) {
+            br_abort_seen = true;
+            fprintf(stderr, "state: the load cut short at frame %d: the board and its engine reset\n", frame);
+        }
+        if (br_menu)
+            t->pause = (save_path && !load_path && frame >= save_frame - 5 && !p_letgo_seen) && !br->pause_lift;
+    };
     int loaded_frame = -1;       // --replay: the frame the loader finished in
     bool replay_done = false;
 
@@ -744,6 +900,7 @@ int main(int argc, char** argv) {
 
 #endif
         // ---- the rising half
+        bw.status = t->ss_status; bw.loading = t->ss_loading; bw.refused = t->ss_refused; bw.d = t->ss_do;
         half(1);
         cyc++;
 
@@ -868,12 +1025,30 @@ int main(int argc, char** argv) {
         if (cpu_rose) {
             if (after) { uint16_t sv = t->snd; uint8_t b2[2] = { (uint8_t)sv, (uint8_t)(sv >> 8) }; snd_crc = crc_add(snd_crc, b2, 2); }
             bool fz = t->dbg_freeze;
-            if (fz && !frz_prev && wst == W_ASKWAIT) {
+            if (fz && !frz_prev && (br ? (ps == P_ACK || ps == P_POLL) : wst == W_ASKWAIT)) {
                 frz_line = t->dbg_vpos; frz_voices = t->dbg_voices; frz_frame = frame;
             }
             frz_prev = fz;
-            t->ss_save = 0; t->ss_go = 0; t->ss_rd = 0; t->ss_wr = 0;
-            switch (wst) {
+            // the window's words, as the engine times them
+            {
+                uint8_t w = t->dbg_ss_word;
+                bool busy = w & 0x80, pend = w & 0x40, ee = w & 0x20;
+                unsigned ec = w & 0x1f;
+                if (busy && !w_busy_prev) { w_pend_last = 0; w_ee_word = false; w_words++; }
+                if (busy && pend) { w_pend_last = ec + 1; w_ee_word |= ee; }
+                if (!busy && w_busy_prev) {
+                    if (w_ee_word) w_slow_ee = std::max(w_slow_ee, w_pend_last);
+                    else w_slow_bus = std::max(w_slow_bus, w_pend_last);
+                }
+                w_busy_prev = busy;
+                if (t->ss_status == 3 && (ps == P_READ || ps == P_WRITE || ps == P_STALL || ps == P_WAITGO)) w_err_seen++;
+            }
+            if (br) {
+                p_step();
+                if (ps == P_WAITGO && t->ss_status == 0 && !p_letgo_seen) { p_letgo_seen = true; let_go(); ps = P_DONE; }
+            }
+            if (!br) t->ss_save = 0, t->ss_go = 0, t->ss_rd = 0, t->ss_wr = 0;
+            if (!br) switch (wst) {
             case W_IDLE:
                 if (save_path && frame >= save_frame) { wst = W_ASK; reading_resave = false; }
                 else if (load_path && frame >= load_frame) { wst = W_WRITE; wk = 0; wc = 0; }
@@ -1248,6 +1423,10 @@ int main(int argc, char** argv) {
 
     if (trace) fclose(trace);
     if (after) fclose(after);
+    if (br || save_path || load_path)
+        fprintf(stderr, "state: window words %u; the slowest bus word %u clocks, the slowest EEPROM word %u "
+                "(the engine allows 11 of its 13)%s\n", w_words, w_slow_bus, w_slow_ee,
+                w_err_seen ? "; THE ENGINE SAID ERROR during a transfer" : "");
     if (save_path && wst != W_DONE) { fprintf(stderr, "state: the save never let go\n"); return 1; }
     if (load_path && wst != W_DONE) { fprintf(stderr, "state: the load never let go\n"); return 1; }
     fclose(stats);

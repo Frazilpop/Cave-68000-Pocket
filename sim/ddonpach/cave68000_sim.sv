@@ -163,6 +163,7 @@ module cave68000_sim (
   input  wire [15:0] ss_di,
   output wire [15:0] ss_nodtack,
   output wire [4:0]  dbg_ss_state,
+  output wire [7:0]  dbg_ss_word,        // a window word: {busy, its bus cycle or EEPROM word under way, the EEPROM's, e_cnt}
   output wire [19:0] dbg_ss_n,
   output wire [31:0] dbg_pc,
   output wire        dbg_freeze,
@@ -297,6 +298,9 @@ module cave68000_sim (
     .ss_settle (), .ss_nodtack (ss_nodtack)
   );
   assign dbg_ss_state = dut.ssEngine.st;
+  assign dbg_ss_word  = {dut.ssEngine.rd_busy | dut.ssEngine.wr_busy,
+                         dut.ssEngine.b_st != 0 || dut.ssEngine.ee_busy,
+                         dut.ssEngine.ee_busy, dut.ssEngine.e_cnt};
   assign dbg_ss_n     = dut.ssEngine.sv_n;
   assign dbg_pc       = dut.ss68_pc;
   assign dbg_freeze   = dut.ss_freeze;

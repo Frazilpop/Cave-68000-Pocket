@@ -32,6 +32,8 @@
 //   0xF7000000    analogizer.bin, the Analogizer's      pocket_analogizer
 //                 settings (write only)
 //   0xF8000000-   APF command bridge                    core_bridge_cmd
+//   0x40000000-   save state, 0x50000 bytes, r/w        pocket_state (on
+//                 the bitstreams with save states, CAVE_SS)
 //
 // DATA SLOTS (dist/Cores/frazilpop.Cave 68000/data.json), in table order:
 //
@@ -49,6 +51,12 @@
 `define CORE_SND_DIAG
 `elsif CAVE_Z80
 `define CORE_SND_DIAG
+`endif
+
+// Save states (Memories and Sleep): on DonPachi's bitstream first, the one
+// with room for them; the others answer savestate_supported 0.
+`ifdef CAVE_OKI
+`define CAVE_SS
 `endif
 
 module core_top (
@@ -381,6 +389,7 @@ synch_3 s_rstn96 (.i(reset_n), .o(reset_n_96), .clk(clk), .rise(), .fall());
 
 wire [31:0] cmd_bridge_rd_data;
 wire [31:0] nv_bridge_rd;
+wire [31:0] ss_bridge_rd;
 
 // ---- settings written by APF (instance JSON, interact.json)
 //
@@ -459,6 +468,9 @@ end
 always @(posedge clk_74a) begin
     casez (bridge_addr)
     32'h2???????: bridge_rd_data <= nv_bridge_rd;
+`ifdef CAVE_SS
+    32'h4???????: bridge_rd_data <= ss_bridge_rd;
+`endif
     32'hF0000000: bridge_rd_data <= {28'd0, game_74};
     32'hF1000014: bridge_rd_data <= {31'd0, diag_74};
     32'hF1000018: bridge_rd_data <= {30'd0, rot_74};
@@ -499,22 +511,31 @@ wire     [31:0] rtc_date_bcd;
 wire     [31:0] rtc_time_bcd;
 wire            rtc_valid;
 
+// Save states (Memories and Sleep): pocket_state and the board's window
+// (rtl/top/cave68000_state.sv), where CAVE_SS is defined.
+`ifdef CAVE_SS
+wire            savestate_supported   = 1'b1;
+wire    [31:0]  savestate_addr        = 32'h4000_0000;
+wire    [31:0]  savestate_size        = 32'h0005_0000;
+wire    [31:0]  savestate_maxloadsize = 32'h0005_0000;
+`else
 wire            savestate_supported   = 1'b0;
 wire    [31:0]  savestate_addr        = 32'd0;
 wire    [31:0]  savestate_size        = 32'd0;
 wire    [31:0]  savestate_maxloadsize = 32'd0;
+`endif
 
 wire            savestate_start;
-wire            savestate_start_ack   = 1'b0;
-wire            savestate_start_busy  = 1'b0;
-wire            savestate_start_ok    = 1'b0;
-wire            savestate_start_err   = 1'b0;
+wire            savestate_start_ack;
+wire            savestate_start_busy;
+wire            savestate_start_ok;
+wire            savestate_start_err;
 
 wire            savestate_load;
-wire            savestate_load_ack    = 1'b0;
-wire            savestate_load_busy   = 1'b0;
-wire            savestate_load_ok     = 1'b0;
-wire            savestate_load_err    = 1'b0;
+wire            savestate_load_ack;
+wire            savestate_load_busy;
+wire            savestate_load_ok;
+wire            savestate_load_err;
 
 
 wire            target_dataslot_read      = 1'b0;
@@ -651,8 +672,12 @@ pocket_sync_bus #(.W(4), .INIT(4'd0)) s_game96 (
     .q   (game)
 );
 
+// A load of a save state that comes under the Pocket's reset (a wake) holds
+// the board out of it (ss_hold_reset) until the reset ends; a load cut short
+// resets the board (ss_abort). Both from pocket_state, on clk_cpu.
+wire ss_hold_reset, ss_abort;
 reg  board_rst = 1'b1;
-always @(posedge clk) board_rst <= rst_por | ~reset_n_96 | host_rst;
+always @(posedge clk) board_rst <= rst_por | ((~reset_n_96 | host_rst) & ~ss_hold_reset) | ss_abort;
 
 // clk_cpu is aligned with clk (3:1, one VCO): a register is the crossing
 reg  rst_cpu = 1'b1;
@@ -732,10 +757,17 @@ synch_3 s_test (.i(test_opt), .o(test_cpu), .clk(clk_cpu), .rise(), .fall());
 
 // Pause: the game is paused while the Pocket's own menu is open (APF's OS
 // notify, host command 0x00B0), and the picture behind the menu is blacked
-// out (after the overlay, below).
+// out (after the overlay, below). A save or a load lifts it (pocket_state's
+// pause_lift): a save asked from the menu runs the game behind the black to
+// its clean point. While a load's file comes in and until it lets go
+// (load_blank) the picture is black and the sound 0.
 wire inmenu_cpu, inmenu_vid;
 synch_3 s_inmenu_cpu (.i(osnotify_inmenu), .o(inmenu_cpu), .clk(clk_cpu), .rise(), .fall());
 synch_3 s_inmenu_vid (.i(osnotify_inmenu), .o(inmenu_vid), .clk(clk_vid), .rise(), .fall());
+wire ss_pause_lift, ss_load_blank;          // clk_cpu
+wire pause = inmenu_cpu & ~ss_pause_lift;
+wire load_blank_vid;
+synch_3 s_blank_vid (.i(ss_load_blank), .o(load_blank_vid), .clk(clk_vid), .rise(), .fall());
 
 // ========================================================= ROM -> SDRAM
 wire allcomplete_96;
@@ -936,6 +968,75 @@ pocket_nvram u_nvram (
     .nv_dirty_clr        (nv_dirty_clr)
 );
 
+// ============================================================= save states
+//
+// pocket_state takes the Pocket's Savestate commands and the 0x4 window and
+// drives the board's state window, a word every 13 clocks of clk_cpu. The
+// engine's reset is power-up's (and until the board is loaded), never the
+// Pocket's: a wake's file comes while the Pocket holds the core in reset, and
+// the engine has to see its header to take the board out of it.
+wire        ss_save, ss_go, ss_rd, ss_wr, ss_loading, ss_refused;
+wire [1:0]  ss_status;
+wire [17:0] ss_addr;
+wire [15:0] ss_do, ss_di;
+wire        board_loaded;
+
+`ifdef CAVE_SS
+reg         ss_rst = 1'b1;
+reg         board_loaded_cpu = 1'b0;        // clk_cpu is aligned with clk
+always @(posedge clk_cpu) begin
+    board_loaded_cpu <= board_loaded;
+    ss_rst           <= rst_por | ~board_loaded | ss_abort;
+end
+
+pocket_state u_state (
+    .clk_74a             (clk_74a),
+    .clk                 (clk_cpu),
+    .bridge_endian_little(bridge_endian_little),
+    .bridge_addr         (bridge_addr),
+    .bridge_rd           (bridge_rd),
+    .bridge_rd_data      (ss_bridge_rd),
+    .bridge_wr           (bridge_wr),
+    .bridge_wr_data      (bridge_wr_data),
+    .savestate_start     (savestate_start),
+    .savestate_start_ack (savestate_start_ack),
+    .savestate_start_busy(savestate_start_busy),
+    .savestate_start_ok  (savestate_start_ok),
+    .savestate_start_err (savestate_start_err),
+    .savestate_load      (savestate_load),
+    .savestate_load_ack  (savestate_load_ack),
+    .savestate_load_busy (savestate_load_busy),
+    .savestate_load_ok   (savestate_load_ok),
+    .savestate_load_err  (savestate_load_err),
+    .reset_n             (reset_n),
+    .rom_loaded          (board_loaded_cpu),
+    .ss_save             (ss_save),
+    .ss_go               (ss_go),
+    .ss_status           (ss_status),
+    .ss_loading          (ss_loading),
+    .ss_refused          (ss_refused),
+    .ss_addr             (ss_addr),
+    .ss_rd               (ss_rd),
+    .ss_do               (ss_do),
+    .ss_wr               (ss_wr),
+    .ss_di               (ss_di),
+    .pause_lift          (ss_pause_lift),
+    .hold_reset          (ss_hold_reset),
+    .load_blank          (ss_load_blank),
+    .abort_rst           (ss_abort)
+);
+`else
+// no save states here: the engine held in its reset, its window idle
+wire ss_rst = 1'b1;
+assign ss_bridge_rd = 32'd0;
+assign {savestate_start_ack, savestate_start_busy, savestate_start_ok, savestate_start_err} = 4'd0;
+assign {savestate_load_ack, savestate_load_busy, savestate_load_ok, savestate_load_err} = 4'd0;
+assign {ss_save, ss_go, ss_rd, ss_wr} = 4'd0;
+assign ss_addr = 18'd0;
+assign ss_di   = 16'd0;
+assign {ss_pause_lift, ss_hold_reset, ss_load_blank, ss_abort} = 4'd0;
+`endif
+
 // ================================================================== board
 //
 // The 68000 is let go once the image is in the SDRAM and both frame buffer
@@ -976,7 +1077,7 @@ assign xram_dout = 16'd0;
 wire        sram_ready_96 = 1'b1;
 `endif
 
-wire        board_loaded = rom_loaded & (&ps_ready) & sram_ready_96;
+assign      board_loaded = rom_loaded & (&ps_ready) & sram_ready_96;
 
 cave68000_mem #(.AW(SDR_AW)) u_board (
     .clk        (clk),      .rst     (board_rst),
@@ -988,7 +1089,7 @@ cave68000_mem #(.AW(SDR_AW)) u_board (
     .p1         (in_p1),    .p2      (in_p2),
     .coin       (in_coin),  .start   (in_start),
     .service    (test_cpu),
-    .pause      (inmenu_cpu),
+    .pause      (pause),
     .dsw        (DSW),
 
     .rom_req    (rom_req[NP-1:0]),
@@ -1022,12 +1123,10 @@ cave68000_mem #(.AW(SDR_AW)) u_board (
     .fb_rows_read    (fb_rows_read),
     .fb_rd_wait_max  (fb_rd_wait_max),
 
-    // save states: the Pocket's side (pocket_state) is not in yet, so the
-    // engine is held in its reset and its window idle
-    .ss_rst     (1'b1),     .ss_save (1'b0),  .ss_go (1'b0),
-    .ss_status  (),         .ss_loading (),   .ss_refused (),
-    .ss_addr    (18'd0),    .ss_rd   (1'b0),  .ss_do (),
-    .ss_wr      (1'b0),     .ss_di   (16'd0),
+    .ss_rst     (ss_rst),   .ss_save (ss_save), .ss_go (ss_go),
+    .ss_status  (ss_status), .ss_loading (ss_loading), .ss_refused (ss_refused),
+    .ss_addr    (ss_addr),  .ss_rd   (ss_rd),   .ss_do (ss_do),
+    .ss_wr      (ss_wr),    .ss_di   (ss_di),
     .ss_settle  (ss_settle), .ss_nodtack ()
 );
 
@@ -1294,8 +1393,9 @@ pocket_diag u_diag (
     .r_out  (dr), .g_out (dg), .b_out (db)
 );
 
-// Black behind the Pocket's menu: the game is paused under it.
-assign {mr, mg, mb} = inmenu_vid ? 24'd0 : {dr, dg, db};
+// Black behind the Pocket's menu: the game is paused under it. Black too
+// while a save state loads (load_blank).
+assign {mr, mg, mb} = (inmenu_vid | load_blank_vid) ? 24'd0 : {dr, dg, db};
 
 // ============================================================= Analogizer
 //
@@ -1388,7 +1488,7 @@ pocket_audio_resample u_resample (
     .rst        (rst_cpu),
     .rate16m    (rate16m),
     .in_valid   (snd_sample),
-    .in_sample  (snd),
+    .in_sample  (ss_load_blank ? 16'd0 : snd),
     .out_sample (snd48),
     .out_valid  ()
 );

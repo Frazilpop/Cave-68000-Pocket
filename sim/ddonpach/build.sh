@@ -25,6 +25,9 @@
 # patch (tools/patches/fx68k-state.patch): Verilator wants the nanocode
 # struct packed, so a copy with that one change goes into build/fx68k/, and
 # --noassert because the ALU's `unique case` is not full in every state.
+# pocket_state.sv, the Pocket's side of the save states, is built as a model
+# of its own (Vbridge, in <obj>/bridge/) for tb_ddonpach's --bridge: its two
+# clocks are driven apart from the board's.
 set -euo pipefail
 # a Quartus compile already running is waited for (tools/wait_quartus.sh)
 tools/wait_quartus.sh
@@ -61,14 +64,22 @@ if [ "$anz" = 1 ]; then
     $(ls pocket/src/fpga/analogizer/*.v pocket/src/fpga/analogizer/*.sv | grep -v -e scandoubler.v -e serlatch_gc.v)
     build/tmp/scandoubler_sim.v build/tmp/serlatch_gc_sim.v)
 fi
+bridge_model() {
+  verilator --cc --build -j 0 -O2 --x-assign fast --x-initial 0 \
+    -Wno-fatal -Wno-lint -Wno-style --prefix Vbridge --top-module pocket_state -Mdir "$1/bridge" \
+    -CFLAGS -O2 pocket/src/fpga/core/pocket_state.sv third_party/pocket-utils/ip/data_loader.sv \
+    sim/ddonpach/dcfifo.sv pocket/src/fpga/apf/common.v > "$1/bridge.log" 2>&1 ||
+    { grep -E '%Error' "$1/bridge.log" | head -20; exit 1; }
+}
 if [ "$pocket" = 1 ]; then
   obj=${OBJ:-build/obj_pocket}
   [ "$oki" = 1 ] && obj=${OBJ:-build/obj_pocket_oki}
   [ "$z80" = 1 ] && obj=${OBJ:-build/obj_pocket_z80}
   mkdir -p "$obj"
+  bridge_model "$obj"
   verilator "${common[@]}" \
     --top-module cave68000_psim --Mdir "$obj" -o tb_pocket \
-    -CFLAGS "-O2 -DPOCKET_MEM" "$@" \
+    -CFLAGS "-O2 -DPOCKET_MEM -I$PWD/$obj/bridge" -LDFLAGS "$PWD/$obj/bridge/Vbridge__ALL.a" "$@" \
     rtl/mem/*.sv rtl/top/cave68000_mem.sv \
     pocket/src/fpga/core/pocket_psram_rows.sv pocket/src/fpga/core/pocket_sram.sv \
     sim/models/sdram_model.sv sim/models/psram_model.sv sim/models/sram_model.sv \
@@ -79,8 +90,9 @@ else
   [ "$oki" = 1 ] && obj=${OBJ:-build/obj_donpachi}
   [ "$z80" = 1 ] && obj=${OBJ:-build/obj_z80}
   mkdir -p "$obj"
+  bridge_model "$obj"
   verilator "${common[@]}" \
     --top-module cave68000_sim --Mdir "$obj" -o tb_ddonpach \
-    -CFLAGS -O2 "$@" \
+    -CFLAGS "-O2 -I$PWD/$obj/bridge" -LDFLAGS "$PWD/$obj/bridge/Vbridge__ALL.a" "$@" \
     sim/ddonpach/cave68000_sim.sv sim/ddonpach/tb_ddonpach.cpp
 fi
