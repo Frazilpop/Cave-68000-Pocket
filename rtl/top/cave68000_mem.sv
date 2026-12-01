@@ -57,10 +57,13 @@ module cave68000_mem #(
   output wire [1:0]    row_req,
   output wire [1:0]    row_we,
   output wire [43:0]   row_addr,
-  output wire [255:0]  row_wdata,        // both chips: one row write at a time
   output wire [31:0]   row_wmask,
+  input  wire [7:0]    row_wd_idx,       // chip c at [4*c +: 4]: the word its write wants
+  output wire [15:0]   row_wd,           // both chips: one row write at a time
   input  wire [1:0]    row_ack,
-  input  wire [511:0]  row_rdata,
+  input  wire [1:0]    row_rd_valid,     // a read's words, one at a time
+  input  wire [7:0]    row_rd_idx,
+  input  wire [31:0]   row_rd_word,
 
   // the loader's stream
   input  wire          dl_wr,
@@ -248,8 +251,9 @@ module cave68000_mem #(
     .wr (fb_wr), .wr_addr (fb_addr), .wr_mask (fb_mask), .wr_din (fb_din),
     .wr_burst_len (fb_len), .wr_wait_n (fb_wait_n), .wr_burst_done (fb_done),
     .row_req (row_req), .row_we (row_we), .row_addr (row_addr),
-    .row_wdata (row_wdata), .row_wmask (row_wmask),
-    .row_ack (row_ack), .row_rdata (row_rdata),
+    .row_wmask (row_wmask), .row_wd_idx (row_wd_idx), .row_wd (row_wd),
+    .row_ack (row_ack), .row_rd_valid (row_rd_valid), .row_rd_idx (row_rd_idx),
+    .row_rd_word (row_rd_word),
     .rows_written (fb_rows_written), .rows_read (fb_rows_read),
     .rd_wait_max (fb_rd_wait_max), .diag_clr (diag_clr)
   );

@@ -14,8 +14,11 @@
 // io_ss_rst68 holds the 68000 in its reset for a load with the phases
 // running; io_pwrup is the real reset, the only one that clears the
 // sequencer's power-up state. While io_ss_bus the engine has the bus: its
-// word cycles go out in place of the 68000's (data space, both strobes), and
-// while io_ss_vec the reset vectors are answered from the state.
+// word cycles go out in place of the 68000's (data space, both strobes).
+// While io_ss_feed the engine answers the 68000's own cycles (io_ss_feed_d,
+// io_ss_feed_dtack) and the board sees none: the reset vectors and the code
+// that reads and writes the registers (cave68000_state.sv), whose writes it
+// takes off the bus (io_ss_raw_as, io_ss_raw_ds, io_dout).
 // Parked or frozen, the 68000's data input is held (io_ss_din) at the last
 // word of its last bus cycle: parked before its next T1, fx68k goes on
 // taking its prefetch and data latches (IRC, dbin) off the data input at
@@ -51,10 +54,8 @@ module CaveMain68kCpu (
   output        io_ss_atdisp,
   output        io_ss_busidle,
   output [9:0]  io_ss_uaddr,
-  input  [4:0]  io_ss_rega,
-  output [31:0] io_ss_regq,
-  input         io_ss_regwe,
-  input  [31:0] io_ss_regd,
+  output [31:0] io_ss_ssp,
+  input         io_ss_kill,
   output [31:0] io_ss_pc,
   output [15:0] io_ss_sr,
   output [15:0] io_ss_misc,
@@ -71,9 +72,11 @@ module CaveMain68kCpu (
   output [1:0]  io_ss_phase,
   input         io_ss_phase_we,
   input  [1:0]  io_ss_phase_d,
-  input         io_ss_vec,
-  input  [31:0] io_ss_vec_sp,
-  input  [31:0] io_ss_vec_pc,
+  input         io_ss_feed,
+  input  [15:0] io_ss_feed_d,
+  input         io_ss_feed_dtack,
+  output        io_ss_raw_as,
+  output        io_ss_raw_ds,
   input         io_ss_bus,
   input         io_ss_as,
   input         io_ss_rw,
@@ -123,12 +126,8 @@ module CaveMain68kCpu (
       ss_hold_active <= 1'b1;
   end
 
-  // a load answers the reset vectors (words 0-3) from the state
-  wire [15:0] vec_word = (raw_addr[1:0] == 2'd0) ? io_ss_vec_sp[31:16]
-                       : (raw_addr[1:0] == 2'd1) ? io_ss_vec_sp[15:0]
-                       : (raw_addr[1:0] == 2'd2) ? io_ss_vec_pc[31:16]
-                       :                           io_ss_vec_pc[15:0];
-  wire [15:0] din_live = (io_ss_vec && raw_addr[22:2] == 21'd0) ? vec_word : io_din;
+  // the engine's word while it feeds the 68000
+  wire [15:0] din_live = io_ss_feed ? io_ss_feed_d : io_din;
   reg         din_held = 1'b0;
   reg  [15:0] din_hold;
   wire        din_holding = raw_as_n & (din_held | ss_stop | io_ss_park | io_ss_parkdisp);
@@ -156,10 +155,10 @@ module CaveMain68kCpu (
     .eRWn     (raw_rw),
     .UDSn     (raw_uds_n),
     .LDSn     (raw_lds_n),
-    .DTACKn   (~io_dtack | io_ss_bus),
+    .DTACKn   (io_ss_feed ? ~io_ss_feed_dtack : (~io_dtack | io_ss_bus)),
     .BERRn    (1'b1),
     .E        (),
-    .VPAn     (~io_vpa | io_ss_bus),
+    .VPAn     (~io_vpa | io_ss_bus | io_ss_feed),
     .VMAn     (),
     .BRn      (1'b1),
     .BGn      (),
@@ -181,10 +180,8 @@ module CaveMain68kCpu (
     .ssAtDisp   (io_ss_atdisp),
     .ssBusIdle  (io_ss_busidle),
     .ssUaddr    (io_ss_uaddr),
-    .ssRegA     (io_ss_rega),
-    .ssRegQ     (io_ss_regq),
-    .ssRegWe    (io_ss_regwe),
-    .ssRegD     (io_ss_regd),
+    .ssSsp      (io_ss_ssp),
+    .ssKill     (io_ss_kill),
     .ssPc       (io_ss_pc),
     .ssSr       (io_ss_sr),
     .ssMisc     (io_ss_misc),
@@ -200,10 +197,12 @@ module CaveMain68kCpu (
     .ssClkD     (io_ss_clkd)
   );
 
-  assign io_as   = io_ss_bus ? io_ss_as : ~raw_as_n;
+  assign io_as   = io_ss_bus ? io_ss_as : ~raw_as_n & ~io_ss_feed;
   assign io_rw   = io_ss_bus ? io_ss_rw : raw_rw;
-  assign io_uds  = io_ss_bus ? io_ss_as : ~raw_uds_n;
-  assign io_lds  = io_ss_bus ? io_ss_as : ~raw_lds_n;
+  assign io_uds  = io_ss_bus ? io_ss_as : ~raw_uds_n & ~io_ss_feed;
+  assign io_lds  = io_ss_bus ? io_ss_as : ~raw_lds_n & ~io_ss_feed;
+  assign io_ss_raw_as = ~raw_as_n;
+  assign io_ss_raw_ds = ~raw_uds_n | ~raw_lds_n;
   assign io_fc   = io_ss_bus ? 3'b101 : {raw_fc2, raw_fc1, raw_fc0};
   assign io_addr = io_ss_bus ? io_ss_addr : raw_addr;
   assign io_dout = io_ss_bus ? io_ss_dout : raw_dout;

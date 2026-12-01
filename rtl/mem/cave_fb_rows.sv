@@ -34,6 +34,11 @@
 // The bitmap word address on a chip is y * 512 + x, as upstream's page holds
 // it; rows are 16-word aligned there, so a row never crosses one of the
 // PSRAM's own rows.
+//
+// No row is held in registers: the open row and the row being written are
+// two slots of a small RAM written a beat at a time with its byte mask, and
+// read a word at a time as the chip's burst asks for them (row_wd_idx); a
+// read's words come off the chip one at a time and go out as beats of four.
 
 `default_nettype none
 
@@ -62,10 +67,13 @@ module cave_fb_rows (
   output reg  [1:0]   row_req,
   output reg  [1:0]   row_we,
   output reg  [43:0]  row_addr,          // chip c at [22*c +: 22], word 0 of the row
-  output reg  [255:0] row_wdata,         // both chips: word k at [16k +: 16]
   output reg  [31:0]  row_wmask,         // both chips: one bit a byte
+  input  wire [7:0]   row_wd_idx,        // chip c at [4*c +: 4]: the word its write wants
+  output wire [15:0]  row_wd,            // that word of the row being written, a clock later
   input  wire [1:0]   row_ack,
-  input  wire [511:0] row_rdata,
+  input  wire [1:0]   row_rd_valid,      // a read's words, chip c's at [c], [4*c +: 4], [16*c +: 16]
+  input  wire [7:0]   row_rd_idx,
+  input  wire [31:0]  row_rd_word,
 
   // diagnostics: free-running counts, and the longest a read burst waited
   // for its first row since the last clear
@@ -82,8 +90,8 @@ module cave_fb_rows (
   reg         r_busy;
   reg  [31:0] r_addr;                    // the beat being answered
   reg  [7:0]  r_beat;
-  reg  [1:0]  r_phase;                   // 0 decide, 1 wait for the row, 2 play
-  reg  [255:0] r_row;
+  reg  [1:0]  r_phase;                   // 0 decide, 1 the row's words, 2 a row of zeros
+  reg  [47:0] r_stage;                   // a beat's first three words
   reg  [15:0] r_wait;
   wire        r_chip = r_addr[19];
   wire        r_in   = (r_addr[18:10] < 9'(HEIGHT)) && (r_addr[9:1] < 9'(WIDTH));
@@ -94,9 +102,10 @@ module cave_fb_rows (
   reg         o_valid;                   // the open row
   reg         o_chip;
   reg  [13:0] o_row;                     // {y, x[8:4]}
-  reg  [255:0] o_data;
   reg  [31:0] o_mask;
   reg  [5:0]  o_idle;
+  reg         o_slot;                    // its slot of the row RAM
+  reg         s_slot, s_chip;            // the slot and chip of the row last sent
 
   // A read waits only for an open row on the very row it reads (that must
   // reach the chip first); otherwise, where the two meet at a chip's free
@@ -126,6 +135,36 @@ module cave_fb_rows (
   wire        o_send = o_can && ((w_take && !b_hit) || (!w_take &&
                          ((o_idle == 6'(IDLE_FLUSH)) || (&o_mask) || (r_want && r_conflict))));
 
+  // The row RAM: slot s, quarter q at {s, q}, a beat wide, byte enables.
+  // A beat that opens a new row as the open one goes opens it in the other
+  // slot; only one row is in flight, so the open row's slot is never the one
+  // being read.
+  // (one 8 x 8 MLAB a byte lane, CaveSyncReadMem's: a 64-bit RAM with byte
+  // enables wasn't inferred and came out as 512 registers, and a ramstyle
+  // here was passed over for M10Ks)
+  wire        w_slot = (o_valid && !b_hit) ? ~o_slot : o_slot;
+  wire [3:0]  wd_i = row_wd_idx[4*s_chip +: 4];
+  wire [63:0] wq;
+  reg  [1:0]  wq_w;
+  always @(posedge clk) wq_w <= wd_i[1:0];
+  genvar gl;
+  generate for (gl = 0; gl < 8; gl = gl + 1) begin : lane
+    CaveSyncReadMem #(.ADDR_WIDTH (3), .DATA_WIDTH (8), .RAMSTYLE ("MLAB")) mem (
+      .read_addr  ({s_slot, wd_i[3:2]}), .read_en (1'b1), .read_clk (clk),
+      .read_data  (wq[8*gl +: 8]),
+      .write_addr ({w_slot, b_q}), .write_en (w_take && wr_mask[gl]), .write_clk (clk),
+      .write_data (wr_din[8*gl +: 8]));
+  end endgenerate
+  assign row_wd = wq[16*wq_w +: 16];
+
+  // a read's word from its chip
+  wire        rw_v    = row_rd_valid[r_chip];
+  wire [3:0]  rw_i    = row_rd_idx[4*r_chip +: 4];
+  wire [15:0] rw_word = row_rd_word[16*r_chip +: 16];
+  // a beat goes out: a row of zeros, a beat a clock, or a row's fourth word
+  wire        r_emit  = r_busy && (r_phase == 2'd2 ||
+                                   (r_phase == 2'd1 && rw_v && rw_i[1:0] == 2'd3));
+
   integer k;
   always @(posedge clk) begin
     rd_valid      <= 1'b0;
@@ -134,6 +173,9 @@ module cave_fb_rows (
       r_busy       <= 1'b0;
       o_valid      <= 1'b0;
       o_idle       <= 6'd0;
+      o_slot       <= 1'b0;
+      s_slot       <= 1'b1;
+      s_chip       <= 1'b0;
       w_inburst    <= 1'b0;
       w_cnt        <= 8'd0;
       row_req      <= 2'b00;
@@ -152,15 +194,12 @@ module cave_fb_rows (
         w_cnt     <= w_last ? 8'd0 : w_cnt + 8'd1;
         o_idle    <= 6'd0;
         if (b_hit) begin
-          for (k = 0; k < 8; k = k + 1)
-            if (wr_mask[k]) o_data[64*b_q + 8*k +: 8] <= wr_din[8*k +: 8];
           o_mask[8*b_q +: 8] <= o_mask[8*b_q +: 8] | wr_mask;
         end else begin
           o_valid <= 1'b1;
           o_chip  <= b_chip;
           o_row   <= b_row;
           o_mask  <= {24'd0, wr_mask} << (8 * b_q);
-          o_data  <= {192'd0, wr_din} << (64 * b_q);
         end
       end else if (o_send) begin
         o_valid <= 1'b0;
@@ -172,8 +211,10 @@ module cave_fb_rows (
         row_req[o_chip]              <= 1'b1;
         row_we[o_chip]               <= 1'b1;
         row_addr[22*o_chip +: 22]    <= {4'd0, o_row, 4'd0};
-        row_wdata                    <= o_data;
         row_wmask                    <= o_mask;
+        s_slot                       <= o_slot;
+        s_chip                       <= o_chip;
+        o_slot                       <= ~o_slot;
         rows_written                 <= rows_written + 16'd1;
       end
 
@@ -186,11 +227,10 @@ module cave_fb_rows (
         r_wait  <= 16'd0;
       end
       if (r_busy) begin
-        if (r_beat == 8'd0 && r_phase != 2'd2) r_wait <= r_wait + 16'd1;
+        if (r_beat == 8'd0 && !r_emit) r_wait <= r_wait + 16'd1;
         case (r_phase)
         2'd0: begin
           if (!r_in) begin
-            r_row   <= 256'd0;
             r_phase <= 2'd2;
           end else if (r_go) begin
             row_req[r_chip]           <= 1'b1;
@@ -200,14 +240,13 @@ module cave_fb_rows (
             r_phase                   <= 2'd1;
           end
         end
-        2'd1: if (row_req[r_chip] && row_ack[r_chip]) begin
-          r_row   <= row_rdata[256*r_chip +: 256];
-          r_phase <= 2'd2;
-        end
-        default: begin
+        2'd1: if (rw_v && rw_i[1:0] != 2'd3) r_stage[16*rw_i[1:0] +: 16] <= rw_word;
+        default: ;
+        endcase
+        if (r_emit) begin
           if (r_beat == 8'd0 && r_wait > rd_wait_max) rd_wait_max <= r_wait;
           rd_valid <= 1'b1;
-          rd_dout  <= r_row[64*r_beat[1:0] +: 64];
+          rd_dout  <= (r_phase == 2'd2) ? 64'd0 : {rw_word, r_stage};
           r_beat   <= r_beat + 8'd1;
           r_addr   <= r_addr + 32'd8;
           if (r_beat == 8'd15) begin
@@ -217,7 +256,6 @@ module cave_fb_rows (
             r_phase <= 2'd0;
           end
         end
-        endcase
       end
       if (diag_clr) rd_wait_max <= 16'd0;
     end

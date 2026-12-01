@@ -908,9 +908,11 @@ pin_ddio_clk u_dram_clk (
 // parts' latency at power-up and clears the picture).
 wire [1:0]   row_req, row_we, row_ack;
 wire [43:0]  row_addr;
-wire [255:0] row_wdata;
-wire [511:0] row_rdata;
 wire [31:0]  row_wmask;
+wire [7:0]   row_wd_idx, row_rd_idx;
+wire [15:0]  row_wd;
+wire [1:0]   row_rd_valid;
+wire [31:0]  row_rd_word;
 wire [1:0]   ps_ready, ps_fail;
 wire [2:0]   ps0_rl, ps0_wl, ps1_rl, ps1_wl;
 wire         ps0_rp, ps1_rp;
@@ -923,8 +925,9 @@ assign cram1_dq = cram1_dq_oe ? cram1_dq_o : 16'hzzzz;
 pocket_psram_rows u_fb0 (
     .clk        (clk),         .rst       (rst_por),
     .req        (row_req[0]),  .we        (row_we[0]),  .addr (row_addr[0 +: 22]),
-    .wdata      (row_wdata),   .wmask (row_wmask),
-    .ack        (row_ack[0]),  .rdata     (row_rdata[0 +: 256]),
+    .wmask      (row_wmask),   .wd_idx    (row_wd_idx[0 +: 4]), .wdata (row_wd),
+    .ack        (row_ack[0]),  .rd_valid  (row_rd_valid[0]),
+    .rd_idx     (row_rd_idx[0 +: 4]), .rd_word (row_rd_word[0 +: 16]),
     .ready      (ps_ready[0]), .cal_fail  (ps_fail[0]), .rd_lat (ps0_rl), .rd_ph (ps0_rp), .wr_lat (ps0_wl),
     .cram_a     (cram0_a),     .cram_dq_o (cram0_dq_o), .cram_dq_oe (cram0_dq_oe),
     .cram_dq_i  (cram0_dq),    .cram_clk  (cram0_clk),  .cram_adv_n (cram0_adv_n),
@@ -936,8 +939,9 @@ pocket_psram_rows u_fb0 (
 pocket_psram_rows u_fb1 (
     .clk        (clk),         .rst       (rst_por),
     .req        (row_req[1]),  .we        (row_we[1]),  .addr (row_addr[22 +: 22]),
-    .wdata      (row_wdata),   .wmask (row_wmask),
-    .ack        (row_ack[1]),  .rdata     (row_rdata[256 +: 256]),
+    .wmask      (row_wmask),   .wd_idx    (row_wd_idx[4 +: 4]), .wdata (row_wd),
+    .ack        (row_ack[1]),  .rd_valid  (row_rd_valid[1]),
+    .rd_idx     (row_rd_idx[4 +: 4]), .rd_word (row_rd_word[16 +: 16]),
     .ready      (ps_ready[1]), .cal_fail  (ps_fail[1]), .rd_lat (ps1_rl), .rd_ph (ps1_rp), .wr_lat (ps1_wl),
     .cram_a     (cram1_a),     .cram_dq_o (cram1_dq_o), .cram_dq_oe (cram1_dq_oe),
     .cram_dq_i  (cram1_dq),    .cram_clk  (cram1_clk),  .cram_adv_n (cram1_adv_n),
@@ -1098,8 +1102,9 @@ cave68000_mem #(.AW(SDR_AW)) u_board (
     .rom_dout   (rom_dout[NP*64-1:0]),
 
     .row_req    (row_req),  .row_we  (row_we),  .row_addr (row_addr),
-    .row_wdata  (row_wdata), .row_wmask (row_wmask),
-    .row_ack    (row_ack),  .row_rdata (row_rdata),
+    .row_wmask  (row_wmask), .row_wd_idx (row_wd_idx), .row_wd (row_wd),
+    .row_ack    (row_ack),  .row_rd_valid (row_rd_valid), .row_rd_idx (row_rd_idx),
+    .row_rd_word (row_rd_word),
 
     .dl_wr      (dl_wr),    .dl_addr (dl_addr), .dl_data (dl_data),
 

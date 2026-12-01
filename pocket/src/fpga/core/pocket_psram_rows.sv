@@ -50,12 +50,15 @@
 // If no latency works, `cal_fail` is set and the servant runs with the
 // datasheet's figure; the overlay shows both latencies and the flag.
 //
-// THE PORT (fbN): req held until a one-cycle ack, with addr, wdata and wmask
-// held with it (they are read as the burst goes, not copied); a write sends
-// only the words its byte mask touches, as one burst from the first to the
-// last of them, with UB#/LB# high for the bytes it leaves alone; a read
-// returns all sixteen words, word k at [16k +: 16], valid from the ack until
-// the next request.
+// THE PORT (fbN): req held until a one-cycle ack, with addr and wmask held
+// with it; a write sends only the words its byte mask touches, as one burst
+// from the first to the last of them, with UB#/LB# high for the bytes it
+// leaves alone, and asks for each word as it goes: wd_idx names the word the
+// next update edge sends, and wdata must be that word a clock later (the
+// board keeps the row in a small RAM). A read hands each of the sixteen words
+// over as it comes off the pins, in order (rd_valid, rd_idx, rd_word), and is
+// acked after the last. Row-wide registers on either side cost about 600 ALMs
+// a chip; a word at a time costs a few.
 
 `default_nettype none
 
@@ -73,10 +76,13 @@ module pocket_psram_rows #(
   input  wire          req,
   input  wire          we,
   input  wire [21:0]   addr,                  // word 0 of the row, 16-word aligned
-  input  wire [255:0]  wdata,
   input  wire [31:0]   wmask,                 // one bit a byte
+  output wire [3:0]    wd_idx,                // a write's next word
+  input  wire [15:0]   wdata,                 // that word, a clock later
   output reg           ack,
-  output wire [255:0]  rdata,
+  output reg           rd_valid,              // a read's words, one at a time
+  output reg  [3:0]    rd_idx,
+  output reg  [15:0]   rd_word,
 
   output reg           ready,
   output reg           cal_fail,
@@ -123,11 +129,10 @@ module pocket_psram_rows #(
   reg [15:0]  op_aw;                        // an asynchronous write's word
   reg [31:0]  op_wmask;
   reg [3:0]   op_s, op_cnt;                 // a write's first word and its word count - 1
-  reg [255:0] op_rdata;
+  reg         mis_a, mis_b;                 // a read's words that weren't test pattern a / b
   reg [2:0]   op_lat;
   reg         op_ph;
   reg         op_done, op_done_d;
-  reg         m_a, m_b;                     // the row read back is test pattern a / b
 
   // first and last words a write's mask touches
   wire [15:0] wwords;
@@ -164,19 +169,15 @@ module pocket_psram_rows #(
   function automatic [15:0] pat_b(input [3:0] i, input [2:0] l);  // a write try's pattern
     pat_b = {l, 1'b1, ~i, i, 4'h5} ^ 16'h0F0F;
   endfunction
-  function automatic [255:0] pat_a_row();
-    integer j;
-    for (j = 0; j < 16; j = j + 1) pat_a_row[16*j +: 16] = pat_a(j[3:0]);
-  endfunction
-  function automatic [255:0] pat_b_row(input [2:0] l);
-    integer j;
-    for (j = 0; j < 16; j = j + 1) pat_b_row[16*j +: 16] = pat_b(j[3:0], l);
-  endfunction
-
   localparam [2:0] LAT_MIN = 3'd2, LAT_MAX = 3'd7;
-  wire [255:0] op_wdata = (op_src == 2'd1) ? pat_b_row(op_lat) :
-                          (op_src == 2'd2) ? 256'd0 : wdata;
-  wire [5:0] rd_k0 = {3'd0, op_lat} + 6'd2 + {5'd0, op_ph};   // the clock of a read's word 0
+  // a write's word at device clock n (from op_lat on), and its byte enables
+  wire [3:0]  w_i      = op_s + 4'(n - {3'd0, op_lat});
+  assign wd_idx = w_i;
+  wire [15:0] op_wword = (op_src == 2'd1) ? pat_b(w_i, op_lat) :
+                         (op_src == 2'd2) ? 16'd0 : wdata;
+  wire [5:0]  rd_k0 = {3'd0, op_lat} + 6'd2 + {5'd0, op_ph};   // the clock of a read's word 0
+  wire [3:0]  r_i   = 4'(n - rd_k0);
+  wire [15:0] dq_c  = op_ph ? dq_p : dq_r;
 
   // ---------------------------------------------------------------- start
   task automatic start(input [3:0] o, input [21:0] a, input [1:0] src, input [15:0] aw,
@@ -189,21 +190,19 @@ module pocket_psram_rows #(
     op_wmask <= m;
     op_lat   <= l;
     op_ph    <= ph;
+    mis_a    <= 1'b0;
+    mis_b    <= 1'b0;
   endtask
 
-  // The read-back compares are registered: the calibration acts on them the
-  // clock after the read is done (op_done_d), when op_rdata has settled.
-  always @(posedge clk) begin
-    m_a       <= op_rdata == pat_a_row();
-    m_b       <= op_rdata == pat_b_row(try_lat);
-    op_done_d <= op_done;
-  end
-  assign rdata = op_rdata;
+  // the calibration acts on a read-back the clock after it is done
+  always @(posedge clk) op_done_d <= op_done;
+  wire m_a = !mis_a, m_b = !mis_b;
 
   integer k;
   always @(posedge clk) begin
-    ack     <= 1'b0;
-    op_done <= 1'b0;
+    ack      <= 1'b0;
+    op_done  <= 1'b0;
+    rd_valid <= 1'b0;
 
     if (rst) begin
       run        <= 1'b0;
@@ -275,9 +274,9 @@ module pocket_psram_rows #(
           end else begin
             cram_adv_n <= 1'b1;
             if (n >= {3'd0, op_lat} && n <= {3'd0, op_lat} + {2'd0, op_cnt}) begin
-              cram_dq_o <= op_wdata[16*(op_s + 4'(n - {3'd0, op_lat})) +: 16];
-              cram_ub_n <= !op_wmask[2*(op_s + 4'(n - {3'd0, op_lat})) + 1];
-              cram_lb_n <= !op_wmask[2*(op_s + 4'(n - {3'd0, op_lat}))];
+              cram_dq_o <= op_wword;
+              cram_ub_n <= !op_wmask[{w_i, 1'b1}];
+              cram_lb_n <= !op_wmask[{w_i, 1'b0}];
             end else if (n == {3'd0, op_lat} + {2'd0, op_cnt} + 6'd1) begin
               cram_ce0_n <= 1'b1; cram_we_n <= 1'b1;
               cram_ub_n  <= 1'b1; cram_lb_n <= 1'b1;
@@ -305,8 +304,13 @@ module pocket_psram_rows #(
             if (n == 6'd1) begin
               cram_adv_n <= 1'b1; cram_dq_oe <= 1'b0; cram_oe_n <= 1'b0;
             end
-            if (n >= rd_k0 && n <= rd_k0 + 6'd15)
-              op_rdata[16*(4'(n - rd_k0)) +: 16] <= op_ph ? dq_p : dq_r;
+            if (n >= rd_k0 && n <= rd_k0 + 6'd15) begin
+              rd_valid <= boot == B_RUN;
+              rd_idx   <= r_i;
+              rd_word  <= dq_c;
+              if (dq_c != pat_a(r_i))          mis_a <= 1'b1;
+              if (dq_c != pat_b(r_i, try_lat)) mis_b <= 1'b1;
+            end
             if (n == rd_k0 + 6'd15) begin
               cram_ce0_n <= 1'b1; cram_oe_n <= 1'b1;
               cram_ub_n  <= 1'b1; cram_lb_n <= 1'b1;

@@ -1,8 +1,8 @@
 diff --git a/hdl/fx68k.sv b/hdl/fx68k.sv
-index 59d6393..27c6ddc 100644
+index 59d6393..1fb1e21 100644
 --- a/hdl/fx68k.sv
 +++ b/hdl/fx68k.sv
-@@ -159,7 +159,27 @@ module fx68k(
+@@ -159,7 +159,30 @@ module fx68k(
  	input BRn, BGACKn,
  	input IPL0n, input IPL1n, input IPL2n,
  	input [15:0] iEdb, output [15:0] oEdb,
@@ -16,12 +16,15 @@ index 59d6393..27c6ddc 100644
 +	// by dispatching itself again and again, so it is taken there too).
 +	// ssParkDisp (a load only) stops it one
 +	// microword before a boundary, at the dispatch, so the decision taken
-+	// there can be put back. The register file has a port; SR, the
-+	// exception latches and the clock-phase state are read and can be loaded.
++	// there can be put back. SR, the exception latches and the clock-phase
++	// state are read and can be loaded; the registers are not (the board
++	// reads and writes them with code fed to the 68000), but SSP, which
++	// a reset loads, is read, and ssKill keeps the first T3 after it from
++	// writing a register with the controls latched before the reset.
 +	input ssPark, input ssParkDisp,
 +	output ssAtStart, output ssAtDisp, output ssBusIdle,
 +	output [9:0] ssUaddr,
-+	input [4:0] ssRegA, output [31:0] ssRegQ, input ssRegWe, input [31:0] ssRegD,
++	output [31:0] ssSsp, input ssKill,
 +	output [31:0] ssPc, output [15:0] ssSr,
 +	output [15:0] ssMisc, output [15:0] ssGrpDisp, output [15:0] ssClk,
 +	input ssSrWe, input [15:0] ssSrD,
@@ -31,7 +34,7 @@ index 59d6393..27c6ddc 100644
  	);
  	
  	// wire clock = Clks.clk;
-@@ -174,7 +194,8 @@ module fx68k(
+@@ -174,7 +197,8 @@ module fx68k(
  	wire wClk;
  	
  	// Internal sub clocks T1-T4
@@ -41,7 +44,7 @@ index 59d6393..27c6ddc 100644
  	wire enT1 = Clks.enPhi1 & (tState == T4) & ~wClk;
  	wire enT2 = Clks.enPhi2 & (tState == T1);
  	wire enT3 = Clks.enPhi1 & (tState == T2);
-@@ -185,6 +206,8 @@ module fx68k(
+@@ -185,6 +209,8 @@ module fx68k(
  	always_ff @( posedge Clks.clk) begin
  		if( Clks.pwrUp)
  			tState <= T0;
@@ -50,12 +53,13 @@ index 59d6393..27c6ddc 100644
  		else begin
  		case( tState)
  		T0: if( Clks.enPhi2) tState <= T4;
-@@ -351,16 +374,20 @@ module fx68k(
+@@ -351,16 +377,21 @@ module fx68k(
  
  	uaddrDecode uaddrDecode( .opcode( Ir), .a1, .a2, .a3, .isPriv, .isIllegal, .isLineA, .isLineF, .lineBmap());
  
 +	wire [10:0] ssGrpNow;				// save states: the exception latches
 +	wire ssWait;						// save states: a park holds the sequencer
++	reg ssKillT3;						// save states: the first T3 after a reset writes no register
  	sequencer sequencer( .Clks, .enT3, .microLatch, .Ird,
  		.A0Err, .excRst, .BerrA, .busAddrErr, .Spuria, .Avia,
  		.Tpend, .intPend, .isIllegal, .isPriv, .isLineA, .isLineF,
@@ -69,11 +73,11 @@ index 59d6393..27c6ddc 100644
  		.prenEmpty, .au05z, .dcr4, .ze, .AblOut( Abl), .eab, .aob0, .Irc, .oEdb,
 -		.alue, .ccr);
 +		.alue, .ccr,
-+		.ssRegA, .ssRegQ, .ssRegWe, .ssRegD, .ssPc, .ssCcrWe( ssSrWe), .ssCcrD( ssSrD[4:0]));
++		.ssSsp, .ssKill( ssKillT3), .ssPc, .ssCcrWe( ssSrWe), .ssCcrD( ssSrD[4:0]));
  
  	nDecoder3 nDecoder( .Clks, .Nanod, .Irdecod, .enT2, .enT4, .microLatch, .nanoLatch);
  	
-@@ -370,7 +397,7 @@ module fx68k(
+@@ -370,7 +401,7 @@ module fx68k(
  		.aob0, .isWrite( Nanod.isWrite), .isRmc( Nanod.isRmc), .isByte( busIsByte), .busAvail,
  		.bciWrite, .addrOe, .bgBlock, .waitBusCycle, .busStarting, .busAddrErr,
  		.rDtack, .BeDebounced, .Vpai,
@@ -82,7 +86,7 @@ index 59d6393..27c6ddc 100644
  		
  	busArbiter busArbiter( .Clks, .BRi, .BgackI, .Halti, .bgBlock, .busAvail, .BGn);
  		
-@@ -442,6 +469,10 @@ module fx68k(
+@@ -442,6 +473,10 @@ module fx68k(
  					intPend <= 1'b0;
  			end			
  		end
@@ -93,7 +97,7 @@ index 59d6393..27c6ddc 100644
  		
  		if( Clks.extReset) begin
  			inl <= '1;
-@@ -451,6 +482,8 @@ module fx68k(
+@@ -451,6 +486,8 @@ module fx68k(
  			updIll <= microLatch[0];		// Update on any IRC->IR
  		else if( enT1 & updIll)
  			inl <= iIpl;					// Timing is correct.
@@ -102,7 +106,7 @@ index 59d6393..27c6ddc 100644
  			
  		// Spurious interrupt, BERR on Interrupt Ack.
  		// Autovector interrupt. VPA on IACK.
-@@ -463,7 +496,35 @@ module fx68k(
+@@ -463,7 +500,44 @@ module fx68k(
  	end
  		
  	assign enErrClk = iAddrErr | iBusErr;
@@ -129,6 +133,15 @@ index 59d6393..27c6ddc 100644
 +				ssGrpAtDisp <= ssGrpNow;			// the exception latches this dispatch decided on
 +		end
 +	end
++	// ssKill, given with a reset at a boundary: the register writes of the
++	// microword latched there (decoded at the T4 before) are dropped at the
++	// first T3, the only one that would use them
++	always_ff @( posedge Clks.clk) begin
++		if( ssKill)
++			ssKillT3 <= 1'b1;
++		else if( enT3)
++			ssKillT3 <= 1'b0;
++	end
 +	wire ssT4 = (tState == T4) | (tState == T0);
 +	assign ssAtStart = ssStart & ssT4;
 +	assign ssAtDisp = ssDispatch & ~A0Err & ssT4;
@@ -139,7 +152,7 @@ index 59d6393..27c6ddc 100644
  	
  	// E clock and counter, VMA
  	reg [3:0] eCntr;
-@@ -501,6 +562,12 @@ module fx68k(
+@@ -501,6 +575,12 @@ module fx68k(
  			rVma <= 1'b0;
  		else if( Clks.enPhi1 & eCntr == '0)
  			rVma <= 1'b1;
@@ -152,7 +165,7 @@ index 59d6393..27c6ddc 100644
  	end
  		
  	always_ff @( posedge Clks.clk) begin
-@@ -566,6 +633,10 @@ module fx68k(
+@@ -566,6 +646,10 @@ module fx68k(
  			{pswT, pswS, pswI } <= '0;
  			irdToCcr_t4 <= '0;
  		end
@@ -163,7 +176,7 @@ index 59d6393..27c6ddc 100644
  		
  		else if( enT4) begin
  			irdToCcr_t4 <= Irdecod.toCcr;
-@@ -592,6 +663,8 @@ module fx68k(
+@@ -592,6 +676,8 @@ module fx68k(
  			end
  				
  		end
@@ -172,33 +185,37 @@ index 59d6393..27c6ddc 100644
  	end
  		
  	// FTU
-@@ -1164,7 +1237,10 @@ module excUnit( input s_clks Clks,
+@@ -1164,7 +1250,10 @@ module excUnit( input s_clks Clks,
  	output [15:0] AblOut,
  	output logic [15:0] Irc,
  	output logic [15:0] oEdb,
 -	output logic [23:1] eab);
 +	output logic [23:1] eab,
-+	// save states: the register file's port, the PC, the CCR's load
-+	input [4:0] ssRegA, output [31:0] ssRegQ, input ssRegWe, input [31:0] ssRegD,
++	// save states: SSP, the first T3's register writes dropped, the PC, the CCR's load
++	output [31:0] ssSsp, input ssKill,
 +	output [31:0] ssPc, input ssCcrWe, input [4:0] ssCcrD);
  
  localparam REG_USP = 15;
  localparam REG_SSP = 16;
-@@ -1547,7 +1623,13 @@ localparam REG_DT = 17;
- 				regs68H[ actualRy] <= Nanod.dbh2ryh ? Dbh : Abh;
+@@ -1519,7 +1608,7 @@ localparam REG_DT = 17;
+ 	// Main A/D registers
+ 	
+ 	always_ff @( posedge Clks.clk) begin
+-		if( enT3) begin
++		if( enT3 & ~ssKill) begin
+ 			if( Nanod.dbl2rxl | Nanod.abl2rxl) begin
+ 				if( ~rxIsAreg) begin
+ 					if( Nanod.dbl2rxl)			regs68L[ actualRx] <= Dbd;
+@@ -1548,6 +1637,8 @@ localparam REG_DT = 17;
  				
  		end	
-+		if( ssRegWe) begin
-+			regs68H[ ssRegA] <= ssRegD[31:16];
-+			regs68L[ ssRegA] <= ssRegD[15:0];
-+		end
  	end
-+	assign ssRegQ = { regs68H[ ssRegA], regs68L[ ssRegA]};
++	assign ssSsp = { regs68H[ REG_SSP], regs68L[ REG_SSP]};
 +	assign ssPc = { PcH, PcL};
  		
  	// PC & AT
  	reg dbl2Pcl, dbh2Pch, abh2Pch, abl2Pcl;
-@@ -1688,7 +1770,7 @@ localparam REG_DT = 17;
+@@ -1688,7 +1779,7 @@ localparam REG_DT = 17;
  		.ftu2Ccr( Nanod.ftu2Ccr),
  		.alub, .ftu, .alueClkEn, .alue,
  		.aluDataCtrl( Nanod.aluDctrl), .iDataBus( Dbd), .iAddrBus(Abd),
@@ -207,7 +224,7 @@ index 59d6393..27c6ddc 100644
  
  endmodule
  
-@@ -1947,7 +2029,9 @@ module sequencer( input s_clks Clks, input enT3,
+@@ -1947,7 +2038,9 @@ module sequencer( input s_clks Clks, input enT3,
  	input [15:0] Ird,
  	input [UADDR_WIDTH-1:0] a1, a2, a3,
  	output logic [3:0] tvn,
@@ -218,7 +235,7 @@ index 59d6393..27c6ddc 100644
  	
  	logic [UADDR_WIDTH-1:0] uNma;
  	logic [UADDR_WIDTH-1:0] grp1Nma;	
-@@ -2131,7 +2215,13 @@ module sequencer( input s_clks Clks, input enT3,
+@@ -2131,7 +2224,13 @@ module sequencer( input s_clks Clks, input enT3,
  			rLineF <= isLineF;
  			rPriv <= isPriv & !psw[ SF];
  		end
@@ -232,7 +249,7 @@ index 59d6393..27c6ddc 100644
  
  	// exception priority
  	always_comb begin
-@@ -2275,7 +2365,9 @@ module busControl( input s_clks Clks, input enT1, input enT4,
+@@ -2275,7 +2374,9 @@ module busControl( input s_clks Clks, input enT1, input enT4,
  		output bciWrite,			// Used for SSW on bus/addr error
  		
  		input rDtack, BeDebounced, Vpai,
@@ -243,7 +260,7 @@ index 59d6393..27c6ddc 100644
  
  	reg rAS, rLDS, rUDS, rRWn;
  	assign ASn = rAS;
-@@ -2327,11 +2419,15 @@ module busControl( input s_clks Clks, input enT1, input enT4,
+@@ -2327,11 +2428,15 @@ module busControl( input s_clks Clks, input enT1, input enT4,
  	// Idle phase of RMC bus cycle. Might be better to just add a new state
  	wire rmcIdle = (busPhase == SIDLE) & ~ASn & isRmcReg;
  		

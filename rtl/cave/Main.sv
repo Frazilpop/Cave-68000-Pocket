@@ -177,10 +177,8 @@ module Main(
   output         io_ss68_atdisp,
   output         io_ss68_busidle,
   output [9:0]   io_ss68_uaddr,
-  input  [4:0]   io_ss68_rega,
-  output [31:0]  io_ss68_regq,
-  input          io_ss68_regwe,
-  input  [31:0]  io_ss68_regd,
+  output [31:0]  io_ss68_ssp,
+  input          io_ss68_kill,
   output [31:0]  io_ss68_pc,
   output [15:0]  io_ss68_sr,
   output [15:0]  io_ss68_misc,
@@ -197,9 +195,12 @@ module Main(
   output [1:0]   io_ss68_phase,
   input          io_ss68_phase_we,
   input  [1:0]   io_ss68_phase_d,
-  input          io_ss68_vec,
-  input  [31:0]  io_ss68_vec_sp,
-  input  [31:0]  io_ss68_vec_pc,
+  input          io_ss68_feed,        // the engine answers the 68000's own cycles
+  input  [15:0]  io_ss68_feed_d,
+  input          io_ss68_feed_dtack,
+  output         io_ss68_raw_as,      // the 68000's strobes, which the board doesn't see while fed
+  output         io_ss68_raw_ds,
+  output [15:0]  io_ss68_cpu_dout,
   input          io_ss68_bus,
   input          io_ss68_as,
   input          io_ss68_rw,
@@ -211,7 +212,6 @@ module Main(
   output [15:0]  io_ss68_din,         // what a read gives the 68000
   output         io_ss68_dtack,
   output [2:0]   io_ss68_ipl,
-  output         io_ss68_vec3,        // the 68000's address is word 3
   output [22:0]  io_ss68_cpu_addr,    // the bus as it goes out (the 68000's or the engine's)
   output         io_ss68_cpu_rw,
   output         io_ss68_prog_busy,   // a program ROM read under way
@@ -4878,10 +4878,8 @@ module Main(
     .io_ss_atdisp               (io_ss68_atdisp),
     .io_ss_busidle              (io_ss68_busidle),
     .io_ss_uaddr                (io_ss68_uaddr),
-    .io_ss_rega                 (io_ss68_rega),
-    .io_ss_regq                 (io_ss68_regq),
-    .io_ss_regwe                (io_ss68_regwe),
-    .io_ss_regd                 (io_ss68_regd),
+    .io_ss_ssp                  (io_ss68_ssp),
+    .io_ss_kill                 (io_ss68_kill),
     .io_ss_pc                   (io_ss68_pc),
     .io_ss_sr                   (io_ss68_sr),
     .io_ss_misc                 (io_ss68_misc),
@@ -4898,9 +4896,11 @@ module Main(
     .io_ss_phase                (io_ss68_phase),
     .io_ss_phase_we             (io_ss68_phase_we),
     .io_ss_phase_d              (io_ss68_phase_d),
-    .io_ss_vec                  (io_ss68_vec),
-    .io_ss_vec_sp               (io_ss68_vec_sp),
-    .io_ss_vec_pc               (io_ss68_vec_pc),
+    .io_ss_feed                 (io_ss68_feed),
+    .io_ss_feed_d               (io_ss68_feed_d),
+    .io_ss_feed_dtack           (io_ss68_feed_dtack),
+    .io_ss_raw_as               (io_ss68_raw_as),
+    .io_ss_raw_ds               (io_ss68_raw_ds),
     .io_ss_bus                  (io_ss68_bus),
     .io_ss_as                   (io_ss68_as),
     .io_ss_rw                   (io_ss68_rw),
@@ -4913,7 +4913,7 @@ module Main(
   assign io_ss68_din       = cpuDin;
   assign io_ss68_dtack     = dtackReg;
   assign io_ss68_ipl       = _cpu_io_ipl;
-  assign io_ss68_vec3      = _cpu_io_addr == 23'd3;
+  assign io_ss68_cpu_dout  = _cpu_io_dout;
   assign io_ss68_cpu_addr  = _cpu_io_addr;
   assign io_ss68_cpu_rw    = _cpu_io_rw;
   assign io_ss68_prog_busy = progRomResponsePendingReg | io_progRom_rd;

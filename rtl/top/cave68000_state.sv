@@ -12,8 +12,9 @@
 // the game writes its next list into that bank. Then the sound is let run
 // to its quiet point between samples, and on that clock the board freezes:
 // the 68000's phases, its IRQ latches, the sound's time, the sprite draws.
-// N, the clk_cpu clocks since the vblank rise, is kept. The swap's clear
-// runs on and is waited for. The page on screen then holds the list of the
+// N, the clk_cpu clocks since the vblank rise, is kept. Then the 68000 is
+// read and put back by itself while the board stands (THE 68000, below).
+// The swap's clear runs on and is waited for. The page on screen then holds the list of the
 // bank the last draw read, with the registers it read (drawn_*); the other
 // page is clear. If vblank falls before the point, the park is let go and
 // the next frame tries; after 120 frames the save is an error.
@@ -28,11 +29,28 @@
 // stops at word 15 for the rest (ss_loading), the 68000 held in its reset
 // and Main's bus logic, the 93C46 and the sound chips reset (ss_sysrst),
 // then every word is written to its place. ss_go then puts the 68000 back
-// (as Mille Miglia's and Genesis's engines do: out of its reset with the
-// reset vectors answered from the state, parked at the dispatch, its SR
-// and exception latches set, run to the saved boundary, parked, the rest
-// loaded), draws the page on screen again from the saved bank and
+// (THE 68000), draws the page on screen again from the saved bank and
 // registers into a cleared page, clears the other, and lets go as above.
+//
+// THE 68000. Its registers are read and written by code the engine feeds
+// it (ss_feed: the engine answers its bus cycles and the board sees none),
+// not by a port on fx68k's register file, which cost about 950 ALMs. Its
+// PC, SR, exception latches, clock phase and held data input are read off
+// fx68k's small ports at the freeze, and SSP off its own wires. The 68000
+// is then reset there (ssKill drops the one register write the microword
+// latched at the boundary would make after it), its reset vectors answered
+// with that SSP and the code at FEED_SAVE:
+//     MOVEM.L D0-D7/A0-A6,$200.L   MOVE USP,A0   MOVE.L A0,$23C.L
+// whose writes the engine takes into r68 (17 x 32: D0-D7, A0-A6, USP, SSP,
+// the file's order), and which runs on into the code at FEED_LOAD:
+//     MOVEA.L $23C.L,A0   MOVE A0,USP   MOVEM.L $200.L,D0-D7/A0-A6
+//     JMP <the instruction's address>.L
+// whose reads r68 answers. A load does the same from FEED_LOAD with r68
+// written from the file. From the JMP's dispatch on, both are as Mille
+// Miglia's and Genesis's engines: parked at the dispatch, its SR and
+// exception latches set, run to the saved boundary, parked, the rest
+// loaded. So the run that saved has its 68000 put back exactly as the run
+// that loads it does.
 //
 // THE WINDOW. ss_addr is a word of the file (its byte offset / 2). ss_rd
 // puts that word on ss_do within SS_CLOCKS clocks, ss_wr writes ss_di
@@ -92,7 +110,7 @@ module cave68000_state #(
     input  wire         fx_atdisp,
     input  wire         fx_busidle,
     input  wire [9:0]   fx_uaddr,
-    input  wire [31:0]  fx_regq,
+    input  wire [31:0]  fx_ssp,
     input  wire [31:0]  fx_pc,
     input  wire [15:0]  fx_sr,
     input  wire [15:0]  fx_misc,
@@ -100,19 +118,19 @@ module cave68000_state #(
     input  wire [15:0]  fx_clk,
     input  wire [1:0]   fx_phase,
     input  wire [15:0]  fx_hold,          // the 68000's data input, held under the freeze
-    output wire [4:0]   fx_rega,
-    output wire         fx_regwe,
-    output wire [31:0]  fx_regd,
+    output reg          fx_kill,
     output reg          fx_srwe, fx_miscwe, fx_grpwe, fx_clkwe, fx_phasewe,
     output reg  [15:0]  fx_srd, fx_miscd, fx_grpd, fx_clkd,
     output reg  [1:0]   fx_phased,
     output reg          fx_holdwe,
     output reg  [15:0]  fx_holdd,
-    output reg          ss_vec,
-    output reg  [31:0]  ss_vec_sp,
-    output reg  [31:0]  ss_vec_pc,
+    output reg          ss_feed,          // the engine answers the 68000's cycles
+    output reg  [15:0]  feed_d,
+    output reg          feed_dtack,
+    input  wire         cpu_raw_as,       // the 68000's own strobes and data out
+    input  wire         cpu_raw_ds,
+    input  wire [15:0]  cpu_dout,
     input  wire         cpu_as,
-    input  wire         cpu_vec3,
     input  wire [2:0]   cpu_ipl,
     input  wire [22:0]  cpu_addr,         // the bus as it goes out
     input  wire         cpu_rw,
@@ -192,6 +210,8 @@ module cave68000_state #(
     localparam [31:0]   SS_START_PC = 32'd2;
     localparam [31:0]   SS_STOP_PC  = 32'd6;
     localparam [9:0]    SS_STOP_UA  = 10'h3A2;
+    localparam [15:0]   FEED_SAVE   = 16'h0100;      // the code's byte addresses
+    localparam [15:0]   FEED_LOAD   = 16'h0110;
     localparam [19:0]   N_MAX       = 20'd80000;     // the freeze no later than this after the rise
 
     // ================================================================ the ROM's sum
@@ -362,27 +382,93 @@ module cave68000_state #(
     assign snd_d  = e_wd;
     assign snd_we = wr_busy && in_snd && e_cnt == 5'd0;
 
-    logic [15:0] st_reghi;
-    // The registers a load brings are kept here (17 x 32 bits, a block RAM)
-    // and written to the 68000 only once it is parked at the saved boundary
-    // (E_RREG): the load stops a running 68000 with its reset, and fx68k
-    // keeps the decoded controls of the microword it cut short, so a stale
-    // register write lands at its first T3 after the reset – after any
-    // register written during the load (gaia: D0 took its boot's RAM-test
-    // pattern).
+    // ---- the 68000's registers (THE 68000, above): 17 x 32 bits, a block
+    // RAM, written by a load's file (a register's high word staged), by the
+    // code's writes (a long's first word staged, whichever half it is) and
+    // with SSP at a save's freeze; read by the file and by the code
+    logic [15:0] st_reghi, f_first;
+    logic        f_half;
     logic [31:0] r68 [0:16];
-    logic [4:0]  rk;
     logic [31:0] r68q;
-    logic        rk_we;
-    always_ff @(posedge clk) begin
-        if (wr_busy && in_68k && e_cnt == 5'd0 && o_68k < 18'h22 && o_68k[0])
-            r68[o_68k[5:1]] <= {st_reghi, e_wd};
-        r68q <= r68[rk];
+    logic        r68_we;
+    logic [4:0]  r68_wa, r68_ra;
+    logic [31:0] r68_wd;
+    logic        f_we, ssp_we;           // (f_we: the second half of a long, this clock)
+    logic [31:0] ss_vec_pc;
+    logic        feed_save;
+    always_comb begin
+        r68_we = 1'b0; r68_wa = o_68k[5:1]; r68_wd = {st_reghi, e_wd};
+        if (wr_busy && in_68k && e_cnt == 5'd0 && o_68k < 18'h22 && o_68k[0]) r68_we = 1'b1;
+        if (f_we)   begin r68_we = 1'b1; r68_wa = cpu_addr[5:1];
+                          r68_wd = cpu_addr[0] ? {f_first, cpu_dout} : {cpu_dout, f_first}; end
+        if (ssp_we) begin r68_we = 1'b1; r68_wa = 5'd16;         r68_wd = fx_ssp; end
+        r68_ra = !ss_feed ? o_68k[5:1] : cpu_addr[22:2] == 21'd0 ? 5'd16 : cpu_addr[5:1];
     end
-    wire in_rreg = st == E_RREG;
-    assign fx_rega  = in_rreg ? rk : o_68k[5:1];
-    assign fx_regd  = r68q;
-    assign fx_regwe = in_rreg && rk_we;
+    always_ff @(posedge clk) begin
+        if (r68_we) r68[r68_wa] <= r68_wd;
+        r68q <= r68[r68_ra];
+    end
+
+    // ---- the code fed to the 68000: word addresses 0-3 the reset vectors,
+    // 0x80-0x92 the code, 0x100-0x11F the registers (r68)
+    logic [15:0] f_word;
+    always_comb begin
+        f_word = 16'h0000;
+        if (cpu_addr[22:2] == 21'd0)
+            case (cpu_addr[1:0])
+                2'd0: f_word = r68q[31:16];                     // SSP
+                2'd1: f_word = r68q[15:0];
+                2'd2: f_word = 16'h0000;
+                2'd3: f_word = feed_save ? FEED_SAVE : FEED_LOAD;
+            endcase
+        else if (cpu_addr[22:8] == 15'd1)                      // 0x100-0x1FF
+            f_word = cpu_addr[0] ? r68q[15:0] : r68q[31:16];
+        else if (cpu_addr[22:7] == 16'd1)                      // 0x80-0xFF
+            case (cpu_addr[4:0])
+                5'h00: f_word = 16'h48F9;   // MOVEM.L D0-D7/A0-A6,$200.L
+                5'h01: f_word = 16'h7FFF;
+                5'h02: f_word = 16'h0000;
+                5'h03: f_word = 16'h0200;
+                5'h04: f_word = 16'h4E68;   // MOVE USP,A0
+                5'h05: f_word = 16'h23C8;   // MOVE.L A0,$23C.L
+                5'h06: f_word = 16'h0000;
+                5'h07: f_word = 16'h023C;
+                5'h08: f_word = 16'h2079;   // MOVEA.L $23C.L,A0
+                5'h09: f_word = 16'h0000;
+                5'h0A: f_word = 16'h023C;
+                5'h0B: f_word = 16'h4E60;   // MOVE A0,USP
+                5'h0C: f_word = 16'h4CF9;   // MOVEM.L $200.L,D0-D7/A0-A6
+                5'h0D: f_word = 16'h7FFF;
+                5'h0E: f_word = 16'h0000;
+                5'h0F: f_word = 16'h0200;
+                5'h10: f_word = 16'h4EF9;   // JMP <the instruction>.L
+                5'h11: f_word = ss_vec_pc[31:16];
+                5'h12: f_word = ss_vec_pc[15:0];
+                default: ;
+            endcase
+    end
+    // a cycle: the word two clocks after AS (the RAM's read, then this
+    // register), DTACK a clock later; a write is taken when its strobe comes
+    logic [2:0] f_cnt;
+    logic       f_last;                 // the JMP's last word read
+    always_comb f_we = ss_feed && cpu_raw_as && f_cnt >= 3'd3 && !feed_dtack && !cpu_rw &&
+                       cpu_raw_ds && f_half;
+    always_ff @(posedge clk) begin
+        feed_d <= f_word;
+        if (!ss_feed) f_half <= 1'b0;
+        if (!ss_feed || !cpu_raw_as) begin
+            f_cnt <= '0; feed_dtack <= 1'b0;
+        end else begin
+            if (f_cnt != 3'd7) f_cnt <= f_cnt + 3'd1;
+            if (f_cnt >= 3'd3 && !feed_dtack && (cpu_rw || cpu_raw_ds)) begin
+                feed_dtack <= 1'b1;
+                if (!cpu_rw) begin
+                    f_half <= ~f_half;
+                    if (!f_half) f_first <= cpu_dout;
+                end
+            end
+        end
+    end
 
     // Main's control word 10 carries, besides the IRQs and the EEPROM's
     // pins, the bus's latches (the last read's data, DTACK, the program ROM
@@ -446,12 +532,12 @@ module cave68000_state #(
     // ================================================================ the engine
     typedef enum logic [4:0] {
         E_RUN, E_SEEK, E_ARM, E_QUAL, E_PARK, E_FROZEN, E_WAITS, E_WAITN,
-        E_LSTOP, E_LOADING, E_R0, E_R1, E_R2, E_R3, E_R4, E_RREG,
+        E_LSTOP, E_LOADING, E_SDUMP, E_R0, E_R1, E_R2, E_R3, E_R4,
         E_D0, E_D1, E_D2, E_D3, E_D4
     } est_t;
     est_t st;
 
-    logic        err, retry, s_seen, loaded, vec3_seen;
+    logic        err, retry, s_seen, loaded;
     logic [6:0]  tries;
     logic [7:0]  cnt;
     logic [21:0] wait_t;
@@ -460,13 +546,13 @@ module cave68000_state #(
 
     wire ready = st == E_FROZEN && cnt > 8'd6 && fb_idle_r;
     assign ss_status  = err ? 2'd3 : st == E_RUN ? 2'd0 : (ready || st == E_WAITS || st == E_WAITN) ? 2'd2 : 2'd1;
-    assign ss_loading = loaded || (st >= E_LSTOP);
+    assign ss_loading = loaded || (st >= E_LSTOP && !feed_save);
     assign snd_own    = st == E_FROZEN || st == E_LOADING || (st >= E_WAITS && st != E_RUN);
 
     always_ff @(posedge clk) begin
         // pulses
         fx_srwe <= 1'b0; fx_miscwe <= 1'b0; fx_grpwe <= 1'b0; fx_clkwe <= 1'b0; fx_phasewe <= 1'b0;
-        fx_holdwe <= 1'b0;
+        fx_holdwe <= 1'b0; fx_kill <= 1'b0; ssp_we <= 1'b0;
         ctl_we <= 1'b0; eec_we <= 1'b0; ss_settle <= 1'b0; ss_swap <= 1'b0; ss_draw <= 1'b0;
 
         // ---- a word at a time
@@ -491,22 +577,22 @@ module cave68000_state #(
             if (in_brd) case (o_brd[4:0])
                 5'd0: ss_do <= {12'd0, sv_n[19:16]};
                 5'd1: ss_do <= sv_n[15:0];
-                5'd2: ss_do <= {13'd0, fx_phase, write_page};
+                5'd2: ss_do <= {13'd0, sv_phase, write_page};
                 5'd3: ss_do <= {12'd0, drawn_fixed, drawn_hflip, drawn_bank};
                 5'd4: ss_do <= {7'd0, drawn_ox};
                 5'd5: ss_do <= {7'd0, drawn_oy};
-                5'd6: ss_do <= fx_hold;
+                5'd6: ss_do <= sv_hold;
                 default: ;
             endcase
             if (in_68k) begin
-                if (o_68k < 18'h22) ss_do <= o_68k[0] ? fx_regq[15:0] : fx_regq[31:16];
+                if (o_68k < 18'h22) ss_do <= o_68k[0] ? r68q[15:0] : r68q[31:16];
                 else case (o_68k[5:0])
-                    6'h22: ss_do <= fx_pc[31:16];
-                    6'h23: ss_do <= fx_pc[15:0];
-                    6'h24: ss_do <= fx_sr;
-                    6'h25: ss_do <= fx_misc;
-                    6'h26: ss_do <= fx_grpdisp;
-                    6'h27: ss_do <= fx_clk;
+                    6'h22: ss_do <= st_pc[31:16];
+                    6'h23: ss_do <= st_pc[15:0];
+                    6'h24: ss_do <= st_sr;
+                    6'h25: ss_do <= st_misc;
+                    6'h26: ss_do <= st_grpd;
+                    6'h27: ss_do <= st_clk;
                     6'h28: ss_do <= {15'd0, sv_stop};
                     6'h29: ss_do <= {6'd0, fx_uaddr};      // (to read, not loaded)
                     default: ;
@@ -530,6 +616,7 @@ module cave68000_state #(
                         // the header fits: the board stops for the state
                         ss_freeze <= 1'b1; ss_rst68 <= 1'b1; ss_sysrst <= 1'b1;
                         ss_park68 <= 1'b0; ss_parkdisp68 <= 1'b0; loaded <= 1'b0;
+                        feed_save <= 1'b0;
                         cnt <= '0; st <= E_LSTOP;
                     end else ss_refused <= 1'b1;
                 end
@@ -546,7 +633,6 @@ module cave68000_state #(
             endcase
             if (in_68k) begin
                 if (o_68k < 18'h22 && !o_68k[0]) st_reghi <= e_wd;
-                if (o_68k == 18'h21) ss_vec_sp <= {st_reghi, e_wd};
                 case (o_68k[5:0])
                     6'h22: st_pc[31:16] <= e_wd;
                     6'h23: st_pc[15:0]  <= e_wd;
@@ -568,9 +654,11 @@ module cave68000_state #(
             end
         end
 
-        // ---- the 68000's reset vectors: done when the read of word 3 ends
-        if (ss_vec && cpu_as && cpu_vec3) vec3_seen <= 1'b1;
-        if (ss_vec && vec3_seen && !cpu_as) begin ss_vec <= 1'b0; vec3_seen <= 1'b0; end
+        // ---- the code: fed until the JMP's last word has been read
+        if (ss_feed && cpu_raw_as && feed_dtack && cpu_addr == 23'h92) f_last <= 1'b1;
+        if (ss_feed && f_last && !cpu_raw_as) begin
+            ss_feed <= 1'b0; f_last <= 1'b0; ss_parkdisp68 <= 1'b1;
+        end
 
         // ---- where it is
         case (st)
@@ -623,8 +711,25 @@ module cave68000_state #(
                 ss_freeze <= 1'b1;
                 sv_n <= vcount;
                 sv_stop <= fx_uaddr == SS_STOP_UA;
-                cnt <= '0; st <= E_FROZEN;
+                feed_save <= 1'b1;
+                cnt <= '0; st <= E_SDUMP;
             end
+        end
+
+        E_SDUMP: begin
+            cnt <= cnt + 8'd1;
+            if (cnt == 8'd0) begin
+                // frozen: what the small ports give, and SSP (the rest by the code)
+                st_pc <= fx_pc; st_sr <= fx_sr; st_misc <= fx_misc;
+                st_grpd <= fx_grpdisp; st_clk <= fx_clk;
+                sv_phase <= fx_phase; sv_hold <= fx_hold;
+                ssp_we <= 1'b1;
+            end
+            // then the 68000 in its reset at the boundary, its clock run a
+            // while (the register write the latched microword would make dropped)
+            if (cnt == 8'd1) begin ss_park68 <= 1'b0; ss_rst68 <= 1'b1; fx_kill <= 1'b1; end
+            if (cnt == 8'd3)  ss_run68 <= 1'b1;
+            if (cnt == 8'd59) begin ss_run68 <= 1'b0; cnt <= '0; st <= E_R0; end
         end
 
         E_FROZEN: begin
@@ -670,8 +775,9 @@ module cave68000_state #(
             cnt <= cnt + 8'd1;
             if (cnt == 8'd0) ss_run68 <= 1'b1;
             if (cnt == 8'd4) begin
-                // out of its reset, alone, to the dispatch the state was saved after
-                ss_rst68 <= 1'b0; ss_parkdisp68 <= 1'b1; ss_vec <= 1'b1; vec3_seen <= 1'b0;
+                // out of its reset, alone, through the code to the dispatch
+                // the state was saved after (the JMP's)
+                ss_rst68 <= 1'b0; ss_feed <= 1'b1; f_last <= 1'b0;
                 ss_vec_pc <= st_pc - (sv_stop ? SS_STOP_PC : SS_START_PC);
                 wait_t <= '0; st <= E_R1;
             end
@@ -679,7 +785,7 @@ module cave68000_state #(
 
         E_R1: begin
             wait_t <= wait_t + 22'd1;
-            if (fx_atdisp && !ss_vec) begin ss_run68 <= 1'b0; cnt <= '0; st <= E_R2; end
+            if (fx_atdisp && ss_parkdisp68) begin ss_run68 <= 1'b0; cnt <= '0; st <= E_R2; end
             else if (&wait_t) begin err <= 1'b1; cnt <= '0; st <= E_R4; end
         end
 
@@ -714,19 +820,11 @@ module cave68000_state #(
                 fx_grpwe <= 1'b1;  fx_grpd <= {5'd0, st_misc[15:5]};
                 fx_clkwe <= 1'b1;  fx_clkd <= st_clk;
                 fx_phasewe <= 1'b1; fx_phased <= sv_phase;
+                fx_holdwe <= 1'b1; fx_holdd <= sv_hold;         // and the data input it holds
             end
-            if (cnt == 8'd5) begin cnt <= '0; rk <= '0; rk_we <= 1'b0; st <= E_RREG; end
-        end
-
-        E_RREG: begin
-            // the 17 registers, one every two clocks (the RAM's read, then the write)
-            rk_we <= ~rk_we;
-            if (rk_we) begin
-                if (rk == 5'd16) begin
-                    fx_holdwe <= 1'b1; fx_holdd <= sv_hold;     // and the data input it holds
-                    cnt <= '0; st <= E_D0;
-                end
-                else rk <= rk + 5'd1;
+            if (cnt == 8'd5) begin
+                cnt <= '0;
+                st <= feed_save ? E_FROZEN : E_D0;              // a save's 68000 is back
             end
         end
 
@@ -773,7 +871,7 @@ module cave68000_state #(
             rd_busy <= 1'b0; wr_busy <= 1'b0;
             ss_freeze <= 1'b0; ss_sysrst <= 1'b0;
             ss_park68 <= 1'b0; ss_parkdisp68 <= 1'b0; ss_rst68 <= 1'b0; ss_run68 <= 1'b0;
-            ss_vec <= 1'b0; vec3_seen <= 1'b0; loaded <= 1'b0; retry <= 1'b0;
+            ss_feed <= 1'b0; f_last <= 1'b0; feed_save <= 1'b0; loaded <= 1'b0; retry <= 1'b0;
             ss_redraw <= 1'b0;
         end
     end

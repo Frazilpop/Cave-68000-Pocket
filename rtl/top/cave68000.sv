@@ -391,17 +391,18 @@ module cave68000 (
   wire        ss68_rst68, ss68_run68, ss68_park, ss68_parkdisp;
   wire        ss68_atstart, ss68_atdisp, ss68_busidle;
   wire [9:0]  ss68_uaddr;
-  wire [4:0]  ss68_rega;
-  wire [31:0] ss68_regq, ss68_regd, ss68_pc, ss68_vec_sp, ss68_vec_pc;
-  wire        ss68_regwe, ss68_srwe, ss68_miscwe, ss68_grpwe, ss68_clkwe, ss68_phasewe;
+  wire [31:0] ss68_ssp, ss68_pc;
+  wire        ss68_kill, ss68_srwe, ss68_miscwe, ss68_grpwe, ss68_clkwe, ss68_phasewe;
   wire [15:0] ss68_sr, ss68_misc, ss68_grpdisp, ss68_clk;
   wire [15:0] ss68_srd, ss68_miscd, ss68_grpd, ss68_clkd;
   wire [1:0]  ss68_phase, ss68_phased;
-  wire        ss68_vec, ss68_bus, ss68_as, ss68_rw;
+  wire        ss68_feed, ss68_feed_dtack, ss68_raw_as, ss68_raw_ds;
+  wire [15:0] ss68_feed_d, ss68_cpu_dout;
+  wire        ss68_bus, ss68_as, ss68_rw;
   wire [22:0] ss68_addr, ss68_cpu_addr;
   wire [15:0] ss68_dout, ss68_din, ss68_hold_q, ss68_hold_d;
   wire        ss68_hold_we;
-  wire        ss68_dtack, ss68_vec3, ss68_cpu_rw, ss68_prog_busy, ss68_pulses;
+  wire        ss68_dtack, ss68_cpu_rw, ss68_prog_busy, ss68_pulses;
   wire [2:0]  ss68_ipl;
   wire        ss68_vbl_rise, ss68_vbl_fall;
   wire [271:0] ssx_regs_q;
@@ -569,8 +570,7 @@ module cave68000 (
     .io_ss68_park      (ss68_park),      .io_ss68_parkdisp (ss68_parkdisp),
     .io_ss68_atstart   (ss68_atstart),   .io_ss68_atdisp   (ss68_atdisp),
     .io_ss68_busidle   (ss68_busidle),   .io_ss68_uaddr    (ss68_uaddr),
-    .io_ss68_rega      (ss68_rega),      .io_ss68_regq     (ss68_regq),
-    .io_ss68_regwe     (ss68_regwe),     .io_ss68_regd     (ss68_regd),
+    .io_ss68_ssp       (ss68_ssp),       .io_ss68_kill     (ss68_kill),
     .io_ss68_pc        (ss68_pc),        .io_ss68_sr       (ss68_sr),
     .io_ss68_misc      (ss68_misc),      .io_ss68_grpdisp  (ss68_grpdisp),
     .io_ss68_clk       (ss68_clk),
@@ -580,15 +580,17 @@ module cave68000 (
     .io_ss68_clkwe     (ss68_clkwe),     .io_ss68_clkd     (ss68_clkd),
     .io_ss68_phase     (ss68_phase),     .io_ss68_phase_we (ss68_phasewe),
     .io_ss68_phase_d   (ss68_phased),
-    .io_ss68_vec       (ss68_vec),       .io_ss68_vec_sp   (ss68_vec_sp),
-    .io_ss68_vec_pc    (ss68_vec_pc),
+    .io_ss68_feed      (ss68_feed),      .io_ss68_feed_d   (ss68_feed_d),
+    .io_ss68_feed_dtack (ss68_feed_dtack),
+    .io_ss68_raw_as    (ss68_raw_as),    .io_ss68_raw_ds   (ss68_raw_ds),
+    .io_ss68_cpu_dout  (ss68_cpu_dout),
     .io_ss68_bus       (ss68_bus),       .io_ss68_as       (ss68_as),
     .io_ss68_rw        (ss68_rw),        .io_ss68_addr     (ss68_addr),
     .io_ss68_dout      (ss68_dout),      .io_ss68_din      (ss68_din),
     .io_ss68_hold_q    (ss68_hold_q),    .io_ss68_hold_we  (ss68_hold_we),
     .io_ss68_hold_d    (ss68_hold_d),
     .io_ss68_dtack     (ss68_dtack),     .io_ss68_ipl      (ss68_ipl),
-    .io_ss68_vec3      (ss68_vec3),      .io_ss68_cpu_addr (ss68_cpu_addr),
+    .io_ss68_cpu_addr (ss68_cpu_addr),
     .io_ss68_cpu_rw    (ss68_cpu_rw),    .io_ss68_prog_busy (ss68_prog_busy),
     .io_ss68_pulses    (ss68_pulses),
     .io_ss68_vbl_rise  (ss68_vbl_rise),  .io_ss68_vbl_fall (ss68_vbl_fall),
@@ -1234,16 +1236,14 @@ module cave68000 (
     .fx_atdisp     (ss68_atdisp),
     .fx_busidle    (ss68_busidle),
     .fx_uaddr      (ss68_uaddr),
-    .fx_regq       (ss68_regq),
+    .fx_ssp        (ss68_ssp),
     .fx_pc         (ss68_pc),
     .fx_sr         (ss68_sr),
     .fx_misc       (ss68_misc),
     .fx_grpdisp    (ss68_grpdisp),
     .fx_clk        (ss68_clk),
     .fx_phase      (ss68_phase),
-    .fx_rega       (ss68_rega),
-    .fx_regwe      (ss68_regwe),
-    .fx_regd       (ss68_regd),
+    .fx_kill       (ss68_kill),
     .fx_srwe       (ss68_srwe),
     .fx_miscwe     (ss68_miscwe),
     .fx_grpwe      (ss68_grpwe),
@@ -1257,11 +1257,13 @@ module cave68000 (
     .fx_hold       (ss68_hold_q),
     .fx_holdwe     (ss68_hold_we),
     .fx_holdd      (ss68_hold_d),
-    .ss_vec        (ss68_vec),
-    .ss_vec_sp     (ss68_vec_sp),
-    .ss_vec_pc     (ss68_vec_pc),
+    .ss_feed       (ss68_feed),
+    .feed_d        (ss68_feed_d),
+    .feed_dtack    (ss68_feed_dtack),
+    .cpu_raw_as    (ss68_raw_as),
+    .cpu_raw_ds    (ss68_raw_ds),
+    .cpu_dout      (ss68_cpu_dout),
     .cpu_as        (cpu_as),
-    .cpu_vec3      (ss68_vec3),
     .cpu_ipl       (ss68_ipl),
     .cpu_addr      (ss68_cpu_addr),
     .cpu_rw        (ss68_cpu_rw),

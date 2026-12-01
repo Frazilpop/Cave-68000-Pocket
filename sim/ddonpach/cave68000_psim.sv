@@ -112,9 +112,11 @@ module cave68000_psim #(
   wire [7*64-1:0] rom_dout;
   wire [1:0]      row_req, row_we, row_ack;
   wire [43:0]     row_addr;
-  wire [255:0]    row_wdata;
-  wire [511:0]    row_rdata;
   wire [31:0]     row_wmask;
+  wire [7:0]      row_wd_idx, row_rd_idx;
+  wire [15:0]     row_wd;
+  wire [1:0]      row_rd_valid;
+  wire [31:0]     row_rd_word;
 
   wire        xram_rd, xram_wr;
   wire [15:0] xram_addr, xram_din, xram_dout;
@@ -129,7 +131,8 @@ module cave68000_psim #(
     .service (service), .pause (pause), .dsw (dsw),
     .rom_req (rom_req), .rom_addr (rom_addr), .rom_ack (rom_ack), .rom_dout (rom_dout),
     .row_req (row_req), .row_we (row_we), .row_addr (row_addr),
-    .row_wdata (row_wdata), .row_wmask (row_wmask), .row_ack (row_ack), .row_rdata (row_rdata),
+    .row_wmask (row_wmask), .row_wd_idx (row_wd_idx), .row_wd (row_wd), .row_ack (row_ack),
+    .row_rd_valid (row_rd_valid), .row_rd_idx (row_rd_idx), .row_rd_word (row_rd_word),
     .dl_wr (dl_wr), .dl_addr (dl_addr), .dl_data (dl_data),
     .xram_rd (xram_rd), .xram_wr (xram_wr), .xram_addr (xram_addr),
     .xram_mask (xram_mask), .xram_din (xram_din), .xram_dout (xram_dout),
@@ -208,8 +211,9 @@ module cave68000_psim #(
       pocket_psram_rows servant (
         .clk (clk), .rst (rst_por),
         .req (row_req[c]), .we (row_we[c]), .addr (row_addr[22*c +: 22]),
-        .wdata (row_wdata), .wmask (row_wmask),
-        .ack (row_ack[c]), .rdata (row_rdata[256*c +: 256]),
+        .wmask (row_wmask), .wd_idx (row_wd_idx[4*c +: 4]), .wdata (row_wd),
+        .ack (row_ack[c]), .rd_valid (row_rd_valid[c]), .rd_idx (row_rd_idx[4*c +: 4]),
+        .rd_word (row_rd_word[16*c +: 16]),
         .ready (ps_ready[c]), .cal_fail (ps_fail[c]), .rd_lat (rl), .rd_ph (rp), .wr_lat (wl),
         .cram_a (ca), .cram_dq_o (cdq_o), .cram_dq_oe (cdq_oe),
         .cram_dq_i (mdq_oe ? mdq_o : (cdq_oe ? cdq_o : 16'hzzzz)),
