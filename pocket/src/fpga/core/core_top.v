@@ -814,11 +814,16 @@ assign dram_dq = sd_dq_oe ? sd_dq_o : 16'bZ;
 cave_sdram #(
     .COL_BITS (SDR_COL),
     .NP       (NPS),
-    // The layers' tile reads (ports 2-4) are the only ones with a deadline:
-    // the layer processors take their pixels from whatever has come back
-    // about 76 clocks after a tile's address (sim/ddonpach). The program,
-    // the samples and the sprites wait; so does the read-back check.
-    .URGENT   (8'b0001_1100),
+    // The layers' tile reads (ports 2-4) have a line deadline: the layer
+    // processors take their pixels from whatever has come back about 76
+    // clocks after a tile's address (sim/ddonpach). The program (port 0) is
+    // urgent too: every cache miss stalls the 68000, and behind the sprite
+    // ports' constant traffic on busy screens that slows the game logic and
+    // adds slowdown the board doesn't have (upstream's fixed-priority arbiter
+    // serves the program first and the sprites last). Its misses are sparse
+    // 4-word reads, so the layers keep their deadline. The samples and the
+    // sprites wait; so does the read-back check.
+    .URGENT   (8'b0001_1101),
     // 8192 rows per 64 ms = one refresh per 7.8 us = 750 cycles at 96 MHz;
     // 700 keeps margin for a refresh deferred behind the layers.
     .T_REFI   (700),
