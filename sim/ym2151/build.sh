@@ -28,5 +28,5 @@ else
     -Wno-fatal -Wno-lint -Wno-style --public-flat-rw -GTSCALE=2 \
     --top-module YM2151 --Mdir "$OBJ" -o tb_ym2151 \
     -CFLAGS "-O2 -std=c++17 -I$YMFM" \
-    rtl/cave/YM2151.sv sim/ym2151/tb_ym2151.cpp $YMFM_SRC
+    rtl/cave/CaveVoiceRam.sv rtl/cave/YM2151.sv sim/ym2151/tb_ym2151.cpp $YMFM_SRC
 fi

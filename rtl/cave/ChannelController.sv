@@ -113,19 +113,24 @@ module ChannelController #(
   reg         updateStart;         // this sample begins an update
 
   // ------------------------------------------------------------ the voices
-  // position (nibbles, 25), signal, step, the loop's signal and step, looped,
-  // prev, curr, the interpolation point (10), ramping
-  reg [24:0] vPosition   [0:7];
-  reg [15:0] vSignal     [0:7];
-  reg [14:0] vStep       [0:7];
-  reg [15:0] vLoopSignal [0:7];
-  reg [14:0] vLoopStep   [0:7];
-  reg        vLooped     [0:7];
-  reg [15:0] vPrev       [0:7];
-  reg [15:0] vCurr       [0:7];
-  reg [9:0]  vPos        [0:7];
-  reg        vRamp       [0:7];
-  reg        vSilent     [0:7];
+  // silent, ramping, looped, position (nibbles, 25), signal, step, the loop's
+  // signal and step, prev, curr, the interpolation point (10): a record a
+  // voice in an MLAB (CaveVoiceRam), at the engine's voice while it owns the
+  // chip, else at index
+  localparam [131:0] VOICE_INIT = {1'b1, 1'b0, 1'b0, 25'd0, 16'd0, 15'h7f,
+                                   16'd0, 15'h7f, 16'd0, 16'd0, 10'd512};
+  wire [131:0] vQ;
+  wire        vSilent     = vQ[131];
+  wire        vRamp       = vQ[130];
+  wire        vLooped     = vQ[129];
+  wire [24:0] vPosition   = vQ[128:104];
+  wire [15:0] vSignal     = vQ[103:88];
+  wire [14:0] vStep       = vQ[87:73];
+  wire [15:0] vLoopSignal = vQ[72:57];
+  wire [14:0] vLoopStep   = vQ[56:42];
+  wire [15:0] vPrev       = vQ[41:26];
+  wire [15:0] vCurr       = vQ[25:10];
+  wire [9:0]  vPos        = vQ[9:0];
 
   localparam [3:0] S_IDLE   = 4'd0,
                    S_LATCH  = 4'd1,
@@ -233,20 +238,51 @@ module ChannelController #(
   wire [2:0]  ssV     = io_ss_addr[7:5];
   wire        ssVoice = !io_ss_addr[8] && io_ss_addr[4] && io_ss_addr[3:0] < 4'd9;
   wire        ssChip  = io_ss_addr[8] && io_ss_addr[7:4] == 4'd1;
+
+  // ---- the voices' record: the voice played written back at S_WRITE, or a
+  // word of it from the engine
+  reg  [131:0] vD;
+  always @(*) begin
+    vD = vQ;
+    if (io_ss_own)
+      case (io_ss_addr[3:0])
+        4'd0: begin vD[131:129] = io_ss_d[15:13]; vD[128:120] = io_ss_d[8:0]; end
+        4'd1: vD[119:104] = io_ss_d;
+        4'd2: vD[103:88]  = io_ss_d;
+        4'd3: vD[87:73]   = io_ss_d[14:0];
+        4'd4: vD[72:57]   = io_ss_d;
+        4'd5: vD[56:42]   = io_ss_d[14:0];
+        4'd6: vD[41:26]   = io_ss_d;
+        4'd7: vD[25:10]   = io_ss_d;
+        4'd8: vD[9:0]     = io_ss_d[9:0];
+        default: ;
+      endcase
+    else
+      vD = {silent, ramp, looped, position, signal, step, loopSignal, loopStep,
+            prev, curr, pos};
+  end
+  CaveVoiceRam #(.WIDTH (132), .INIT (VOICE_INIT)) voiceRam (
+    .clock (clock),
+    .reset (reset),
+    .addr  (io_ss_own ? ssV : index),
+    .we    (io_ss_own ? (io_ss_we && ssVoice) : state == S_WRITE),
+    .wd    (vD),
+    .rd    (vQ)
+  );
   reg  [15:0] ssQ;
   always @(*) begin
     ssQ = 16'h0000;
     if (ssVoice)
       case (io_ss_addr[3:0])
-        4'd0: ssQ = {vSilent[ssV], vRamp[ssV], vLooped[ssV], 4'd0, vPosition[ssV][24:16]};
-        4'd1: ssQ = vPosition[ssV][15:0];
-        4'd2: ssQ = vSignal[ssV];
-        4'd3: ssQ = {1'b0, vStep[ssV]};
-        4'd4: ssQ = vLoopSignal[ssV];
-        4'd5: ssQ = {1'b0, vLoopStep[ssV]};
-        4'd6: ssQ = vPrev[ssV];
-        4'd7: ssQ = vCurr[ssV];
-        4'd8: ssQ = {6'd0, vPos[ssV]};
+        4'd0: ssQ = {vSilent, vRamp, vLooped, 4'd0, vPosition[24:16]};
+        4'd1: ssQ = vPosition[15:0];
+        4'd2: ssQ = vSignal;
+        4'd3: ssQ = {1'b0, vStep};
+        4'd4: ssQ = vLoopSignal;
+        4'd5: ssQ = {1'b0, vLoopStep};
+        4'd6: ssQ = vPrev;
+        4'd7: ssQ = vCurr;
+        4'd8: ssQ = {6'd0, vPos};
         default: ;
       endcase
     else if (ssChip)
@@ -265,7 +301,6 @@ module ChannelController #(
   assign io_ss_q = ssQ;
   assign io_ss_quiet = state == S_IDLE && !tickPending && !tick && !romPending;
 
-  integer i;
   always @(posedge clock) begin
     if (reset) begin
       state <= S_IDLE;
@@ -280,31 +315,10 @@ module ChannelController #(
       updateCount <= 32'd0;
       boundary <= 1'b0;
       updateStart <= 1'b0;
-      for (i = 0; i < 8; i = i + 1) begin
-        vPosition[i] <= 25'd0;  vSignal[i] <= 16'd0;  vStep[i] <= 15'h7f;
-        vLoopSignal[i] <= 16'd0; vLoopStep[i] <= 15'h7f; vLooped[i] <= 1'b0;
-        vPrev[i] <= 16'd0;  vCurr[i] <= 16'd0;  vPos[i] <= 10'd512;  vRamp[i] <= 1'b0;
-        vSilent[i] <= 1'b1;
-      end
     end else if (io_ss_own) begin
       audioValidReg <= 1'b0;
       overrunReg <= 1'b0;
-      if (io_ss_we && ssVoice)
-        case (io_ss_addr[3:0])
-          4'd0: begin
-            {vSilent[ssV], vRamp[ssV], vLooped[ssV]} <= io_ss_d[15:13];
-            vPosition[ssV][24:16] <= io_ss_d[8:0];
-          end
-          4'd1: vPosition[ssV][15:0] <= io_ss_d;
-          4'd2: vSignal[ssV] <= io_ss_d;
-          4'd3: vStep[ssV] <= io_ss_d[14:0];
-          4'd4: vLoopSignal[ssV] <= io_ss_d;
-          4'd5: vLoopStep[ssV] <= io_ss_d[14:0];
-          4'd6: vPrev[ssV] <= io_ss_d;
-          4'd7: vCurr[ssV] <= io_ss_d;
-          4'd8: vPos[ssV] <= io_ss_d[9:0];
-          default: ;
-        endcase
+      // a voice's words go into the record (voiceRam)
       if (io_ss_we && ssChip)
         case (io_ss_addr[3:0])
           4'd0: rateAcc[31:16] <= io_ss_d;
@@ -367,19 +381,19 @@ module ChannelController #(
             step <= 15'h7f;    loopStep <= 15'h7f;
             looped <= 1'b0;
           end else begin
-            position <= vPosition[index];
-            signal <= vSignal[index];  loopSignal <= vLoopSignal[index];
-            step <= vStep[index];      loopStep <= vLoopStep[index];
-            looped <= vLooped[index];
+            position <= vPosition;
+            signal <= vSignal;  loopSignal <= vLoopSignal;
+            step <= vStep;      loopStep <= vLoopStep;
+            looped <= vLooped;
           end
-          prev <= vPrev[index];
-          curr <= vCurr[index];
-          pos <= vPos[index];
-          ramp <= vRamp[index] & ~io_playing & ~updateStart;
+          prev <= vPrev;
+          curr <= vCurr;
+          pos <= vPos;
+          ramp <= vRamp & ~io_playing & ~updateStart;
           playing <= io_playing;
           // silent from an update's start to its end
-          silent <= updateStart ? (!io_playing && vPrev[index] == 16'd0 && vCurr[index] == 16'd0)
-                                : vSilent[index];
+          silent <= updateStart ? (!io_playing && vPrev == 16'd0 && vCurr == 16'd0)
+                                : vSilent;
           ended <= 1'b0;
           state <= S_CHECK;
         end
@@ -457,15 +471,7 @@ module ChannelController #(
         end
 
         S_WRITE: begin
-          vPosition[index] <= position;
-          vSignal[index] <= signal;  vLoopSignal[index] <= loopSignal;
-          vStep[index] <= step;      vLoopStep[index] <= loopStep;
-          vLooped[index] <= looped;
-          vPrev[index] <= prev;
-          vCurr[index] <= curr;
-          vPos[index] <= pos;
-          vRamp[index] <= ramp;
-          vSilent[index] <= silent;
+          // the voice back into its record (voiceRam)
           index <= index + 3'd1;
           state <= (index == 3'd7) ? S_IDLE : S_LATCH;
         end

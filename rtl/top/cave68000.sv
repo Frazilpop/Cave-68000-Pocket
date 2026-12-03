@@ -171,14 +171,15 @@ module cave68000 (
   // Upstream's index, held to the YMZ280B games: 7 is not a game, so the
   // Power Instinct 2 paths (indices 7 and 8) can never be selected and
   // synthesis sweeps them, and the top bit is not looked at, so neither can
-  // Air Gallet's and Sailor Moon's (9 and 10). The OKI build plays DonPachi
-  // (2) alone and the Z80 build those two alone, and each sweeps the others.
+  // Air Gallet's and Sailor Moon's (9 and 10); nor DonPachi's (2), which has
+  // a bitstream of its own. The OKI build plays DonPachi alone and the Z80
+  // build those two alone, and each sweeps the others.
 `ifdef CAVE_OKI
   wire [3:0] gameIndex = 4'd2;
 `elsif CAVE_Z80
   wire [3:0] gameIndex = (game == 4'd10) ? 4'd10 : 4'd9;
 `else
-  wire [3:0] gameIndex = (game[2:0] == 3'd7) ? 4'd1 : {1'b0, game[2:0]};
+  wire [3:0] gameIndex = (game[2:0] == 3'd7 || game[2:0] == 3'd2) ? 4'd1 : {1'b0, game[2:0]};
 `endif
   wire       gameIsSailormn = (gameIndex == 4'd9) | (gameIndex == 4'd10);
 

@@ -14,4 +14,4 @@ verilator --cc --exe --build -j 0 -O3 --x-assign fast --x-initial 0 \
   -Wno-fatal -Wno-lint -Wno-style \
   --top-module SoundOki --Mdir "$OBJ" -o tb_oki \
   -CFLAGS "-O2 -std=c++17" \
-  rtl/cave/SoundOki.sv sim/oki/tb_oki.cpp
+  rtl/cave/CaveVoiceRam.sv rtl/cave/SoundOki.sv sim/oki/tb_oki.cpp

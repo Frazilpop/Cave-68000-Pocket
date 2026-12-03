@@ -25,6 +25,10 @@
 // file's sound words): a voice v at 0x20 v (0-9 these registers, 0x10-0x18
 // the controller's), the chip at 0x100 (these) and 0x110 (the controller's).
 // A word written so has none of a register write's effects.
+//
+// The voices' byte registers are a record a voice in an MLAB (CaveVoiceRam),
+// at one address: the engine's voice while it owns the chip, the channel
+// controller's while it plays the voices, else the voice being written.
 
 // Yamaha YMZ280B: the 68000's side, the voice registers and the status.
 module YMZ280B #(
@@ -64,16 +68,10 @@ module YMZ280B #(
   reg        irqEnableReg;
   reg        keyOnEnableReg;
 
-  // the voices, as MAME keeps them
-  reg [8:0]  fnum      [0:7];
-  reg [7:0]  level     [0:7];
-  reg [3:0]  pan       [0:7];
+  // the voices, as MAME keeps them: the bits read for all eight at once in
+  // flip-flops, the rest a record a voice (vr*, at vrAddr)
   reg        looping   [0:7];
   reg        keyOn     [0:7];
-  reg [23:0] startAddr [0:7];
-  reg [23:0] loopStart [0:7];
-  reg [23:0] loopEnd   [0:7];
-  reg [23:0] stopAddr  [0:7];
   reg [7:0]  playing;
   reg [7:0]  restart;               // keyed on, the channel not yet told
   reg [7:0]  ended;                 // at their end, not yet told
@@ -109,6 +107,67 @@ module YMZ280B #(
   wire        ssChip  = io_ss_addr[8] && io_ss_addr[7:4] == 4'd0;
   wire        ssWv    = io_ss_we && ssVoice;
   wire        ssWc    = io_ss_we && ssChip;
+
+  // ---- the voices' record: {fnum, level, pan, start, loop start, loop end, stop}
+  wire [2:0]   ch;
+  wire [116:0] vrQ;
+  wire [8:0]   vrFnum  = vrQ[116:108];
+  wire [7:0]   vrLevel = vrQ[107:100];
+  wire [3:0]   vrPan   = vrQ[99:96];
+  wire [23:0]  vrStart = vrQ[95:72];
+  wire [23:0]  vrLoopS = vrQ[71:48];
+  wire [23:0]  vrLoopE = vrQ[47:24];
+  wire [23:0]  vrStop  = vrQ[23:0];
+  wire [2:0]   vrAddr  = io_ss_own ? ssV : channelBusy ? ch : v;
+  wire         vrWe    = io_ss_own ? ssWv : (apply && !wReg[7]);
+  reg  [8:0]   wFnum;
+  reg  [7:0]   wLevel;
+  reg  [3:0]   wPan;
+  reg  [23:0]  wStart, wLoopS, wLoopE, wStop;
+  always @(*) begin
+    {wFnum, wLevel, wPan, wStart, wLoopS, wLoopE, wStop} = vrQ;
+    if (io_ss_own)
+      case (io_ss_addr[3:0])
+        4'd0: wFnum = io_ss_d[8:0];
+        4'd1: begin wLevel = io_ss_d[15:8]; wPan = io_ss_d[3:0]; end
+        4'd2: wStart[23:16] = io_ss_d[7:0];
+        4'd3: wStart[15:0]  = io_ss_d;
+        4'd4: wLoopS[23:16] = io_ss_d[7:0];
+        4'd5: wLoopS[15:0]  = io_ss_d;
+        4'd6: wLoopE[23:16] = io_ss_d[7:0];
+        4'd7: wLoopE[15:0]  = io_ss_d;
+        4'd8: wStop[23:16]  = io_ss_d[7:0];
+        4'd9: wStop[15:0]   = io_ss_d;
+        default: ;
+      endcase
+    else
+      case ({wReg[6:5], wReg[1:0]})
+        4'b00_00: wFnum[7:0] = wData;
+        4'b00_01: wFnum[8] = wData[0];
+        4'b00_10: wLevel = wData;
+        4'b00_11: wPan = wData[3:0];
+        4'b01_00: wStart[23:16] = wData;
+        4'b01_01: wLoopS[23:16] = wData;
+        4'b01_10: wLoopE[23:16] = wData;
+        4'b01_11: wStop[23:16]  = wData;
+        4'b10_00: wStart[15:8]  = wData;
+        4'b10_01: wLoopS[15:8]  = wData;
+        4'b10_10: wLoopE[15:8]  = wData;
+        4'b10_11: wStop[15:8]   = wData;
+        4'b11_00: wStart[7:0]   = wData;
+        4'b11_01: wLoopS[7:0]   = wData;
+        4'b11_10: wLoopE[7:0]   = wData;
+        4'b11_11: wStop[7:0]    = wData;
+      endcase
+  end
+  CaveVoiceRam #(.WIDTH (117)) voiceRam (
+    .clock (clock),
+    .reset (reset),
+    .addr  (vrAddr),
+    .we    (vrWe),
+    .wd    ({wFnum, wLevel, wPan, wStart, wLoopS, wLoopE, wStop}),
+    .rd    (vrQ)
+  );
   reg  [15:0] ssQ;
   wire [15:0] ccSsQ;
   wire        ccQuiet;
@@ -116,16 +175,16 @@ module YMZ280B #(
     ssQ = 16'h0000;
     if (ssVoice)
       case (io_ss_addr[3:0])
-        4'd0: ssQ = {ended[ssV], playing[ssV], restart[ssV], looping[ssV], keyOn[ssV], 2'd0, fnum[ssV]};
-        4'd1: ssQ = {level[ssV], 4'd0, pan[ssV]};
-        4'd2: ssQ = {8'd0, startAddr[ssV][23:16]};
-        4'd3: ssQ = startAddr[ssV][15:0];
-        4'd4: ssQ = {8'd0, loopStart[ssV][23:16]};
-        4'd5: ssQ = loopStart[ssV][15:0];
-        4'd6: ssQ = {8'd0, loopEnd[ssV][23:16]};
-        4'd7: ssQ = loopEnd[ssV][15:0];
-        4'd8: ssQ = {8'd0, stopAddr[ssV][23:16]};
-        4'd9: ssQ = stopAddr[ssV][15:0];
+        4'd0: ssQ = {ended[ssV], playing[ssV], restart[ssV], looping[ssV], keyOn[ssV], 2'd0, vrFnum};
+        4'd1: ssQ = {vrLevel, 4'd0, vrPan};
+        4'd2: ssQ = {8'd0, vrStart[23:16]};
+        4'd3: ssQ = vrStart[15:0];
+        4'd4: ssQ = {8'd0, vrLoopS[23:16]};
+        4'd5: ssQ = vrLoopS[15:0];
+        4'd6: ssQ = {8'd0, vrLoopE[23:16]};
+        4'd7: ssQ = vrLoopE[15:0];
+        4'd8: ssQ = {8'd0, vrStop[23:16]};
+        4'd9: ssQ = vrStop[15:0];
         default: ;
       endcase
     else if (ssChip)
@@ -158,29 +217,11 @@ module YMZ280B #(
       queueRd <= 3'd0;
       queueCount <= 4'd0;
       for (i = 0; i < 8; i = i + 1) begin
-        fnum[i] <= 9'd0;      level[i] <= 8'd0;     pan[i] <= 4'd0;
         looping[i] <= 1'b0;   keyOn[i] <= 1'b0;
-        startAddr[i] <= 24'd0; loopStart[i] <= 24'd0;
-        loopEnd[i] <= 24'd0;   stopAddr[i] <= 24'd0;
       end
     end else if (io_ss_own) begin
-      if (ssWv)
-        case (io_ss_addr[3:0])
-          4'd0: begin
-            {ended[ssV], playing[ssV], restart[ssV], looping[ssV], keyOn[ssV]} <= io_ss_d[15:11];
-            fnum[ssV] <= io_ss_d[8:0];
-          end
-          4'd1: begin level[ssV] <= io_ss_d[15:8]; pan[ssV] <= io_ss_d[3:0]; end
-          4'd2: startAddr[ssV][23:16] <= io_ss_d[7:0];
-          4'd3: startAddr[ssV][15:0]  <= io_ss_d;
-          4'd4: loopStart[ssV][23:16] <= io_ss_d[7:0];
-          4'd5: loopStart[ssV][15:0]  <= io_ss_d;
-          4'd6: loopEnd[ssV][23:16]   <= io_ss_d[7:0];
-          4'd7: loopEnd[ssV][15:0]    <= io_ss_d;
-          4'd8: stopAddr[ssV][23:16]  <= io_ss_d[7:0];
-          4'd9: stopAddr[ssV][15:0]   <= io_ss_d;
-          default: ;
-        endcase
+      if (ssWv && io_ss_addr[3:0] == 4'd0)
+        {ended[ssV], playing[ssV], restart[ssV], looping[ssV], keyOn[ssV]} <= io_ss_d[15:11];
       if (ssWc)
         case (io_ss_addr[3:0])
           4'd0: {addrReg, dataReg} <= io_ss_d;
@@ -224,10 +265,9 @@ module YMZ280B #(
 
       if (apply) begin
         if (~wReg[7]) begin
+          // the record's bytes go in through vrWe
           case ({wReg[6:5], wReg[1:0]})
-            4'b00_00: fnum[v][7:0] <= wData;
             4'b00_01: begin
-              fnum[v][8] <= wData[0];
               looping[v] <= wData[4];
               keyOn[v] <= keyData[7];
               if (!keyOn[v] && keyData[7] && keyOnEnableReg) begin
@@ -239,20 +279,7 @@ module YMZ280B #(
                 ended[v] <= 1'b0;
               end
             end
-            4'b00_10: level[v] <= wData;
-            4'b00_11: pan[v] <= wData[3:0];
-            4'b01_00: startAddr[v][23:16] <= wData;
-            4'b01_01: loopStart[v][23:16] <= wData;
-            4'b01_10: loopEnd[v][23:16]   <= wData;
-            4'b01_11: stopAddr[v][23:16]  <= wData;
-            4'b10_00: startAddr[v][15:8]  <= wData;
-            4'b10_01: loopStart[v][15:8]  <= wData;
-            4'b10_10: loopEnd[v][15:8]    <= wData;
-            4'b10_11: stopAddr[v][15:8]   <= wData;
-            4'b11_00: startAddr[v][7:0]   <= wData;
-            4'b11_01: loopStart[v][7:0]   <= wData;
-            4'b11_10: loopEnd[v][7:0]     <= wData;
-            4'b11_11: stopAddr[v][7:0]    <= wData;
+            default: ;
           endcase
         end else if (wReg == 8'hFE)
           irqMaskReg <= wData;
@@ -272,8 +299,8 @@ module YMZ280B #(
     end
   end
 
-  // what the channel controller reads of the voice it is on
-  wire [2:0] ch;
+  // what the channel controller reads of the voice it is on (the record at
+  // ch while it is busy)
   ChannelController #(
     .CLOCK_HZ (CLOCK_HZ), .RATE16_INC (RATE16_INC), .RATE16_DEN (RATE16_DEN)
   ) channelCtrl (
@@ -286,17 +313,17 @@ module YMZ280B #(
     .io_pause       (io_pause),
     .io_busy        (channelBusy),
     .io_index       (ch),
-    .io_fnum        (fnum[ch]),
-    .io_level       (level[ch]),
-    .io_pan         (pan[ch]),
+    .io_fnum        (vrFnum),
+    .io_level       (vrLevel),
+    .io_pan         (vrPan),
     .io_looping     (looping[ch]),
     .io_keyOn       (keyOn[ch]),
     .io_playing     (playing[ch]),
     .io_restart     (restart[ch]),
-    .io_startAddr   (startAddr[ch]),
-    .io_loopStart   (loopStart[ch]),
-    .io_loopEnd     (loopEnd[ch]),
-    .io_stopAddr    (stopAddr[ch]),
+    .io_startAddr   (vrStart),
+    .io_loopStart   (vrLoopS),
+    .io_loopEnd     (vrLoopE),
+    .io_stopAddr    (vrStop),
     .io_restartTaken(restartTaken),
     .io_restartIndex(restartIndex),
     .io_ended       (channelEnded),

@@ -108,10 +108,8 @@ module YM2151 #(
   reg  [7:0] rTest, rNoise, rTaHi, rTb, rMode, rLfrq, rCtw;
   reg  [1:0] rTaLo;
   reg  [6:0] rAmd, rPmd;
-  reg  [7:0] rCon [0:7];                // 20: RL, FB, CON
-  reg  [6:0] rKc  [0:7];                // 28
-  reg  [5:0] rKf  [0:7];                // 30, bits 7:2
-  reg  [6:0] rPms [0:7];                // 38: PMS 6:4, AMS 1:0
+  // 20: RL, FB, CON; 28: KC; 30: KF (bits 7:2); 38: PMS 6:4, AMS 1:0 – a
+  // record a channel in an MLAB (chRam, below)
   (* ramstyle = "MLAB" *)
   reg  [6:0] rDtMul  [0:31];            // 40: DT1 6:4, MUL 3:0
   (* ramstyle = "MLAB" *)
@@ -1687,9 +1685,8 @@ module YM2151 #(
   reg        prep;
   reg  [7:0] active;
   reg        actAcc;
-  reg signed [13:0] fb0 [0:7];
-  reg signed [13:0] fb1 [0:7];
-  reg signed [13:0] fbin [0:7];
+  // each channel's feedback, fb0, fb1 and fbin: a record a channel in an
+  // MLAB (fbRam, below)
   reg signed [18:0] accL, accR;
 
   // the operator being clocked
@@ -1720,11 +1717,53 @@ module YM2151 #(
   reg  [9:0] envT;
   reg  [4:0] xsh;
 
+  // ---------------------------------------------- the channels' records
+  // At the channel being worked on, else the one a queued write is for (in
+  // S_IDLE) or the one S_INIT sets.
+  wire [27:0] chQ;
+  wire [7:0]  chCon = chQ[27:20];
+  wire [6:0]  chKc  = chQ[19:13];
+  wire [5:0]  chKf  = chQ[12:7];
+  wire [6:0]  chPms = chQ[6:0];
+  reg  [27:0] chD;
+  always @* begin
+    chD = chQ;
+    if (st == S_INIT) chD = {8'hc0, 7'd0, 6'd0, 7'd0};
+    else
+      case (wa[4:3])
+        2'd0: chD[27:20] = wd;
+        2'd1: chD[19:13] = wd[6:0];
+        2'd2: chD[12:7]  = wd[7:2];
+        default: chD[6:0] = wd[6:0];
+      endcase
+  end
+  CaveVoiceRam #(.WIDTH (28), .INIT ({8'hc0, 20'd0})) chRam (
+    .clock (clock),
+    .reset (reset),
+    .addr  (st == S_INIT ? initSlot[2:0] : apply ? wa[2:0] : c),
+    .we    (st == S_INIT || (apply && wa[7:5] == 3'b001)),
+    .wd    (chD),
+    .rd    (chQ)
+  );
+  wire [41:0] fbQ;
+  wire signed [13:0] fb0  = fbQ[41:28];
+  wire signed [13:0] fb1  = fbQ[27:14];
+  wire signed [13:0] fbin = fbQ[13:0];
+  wire signed [13:0] oVal;
+  CaveVoiceRam #(.WIDTH (42)) fbRam (
+    .clock (clock),
+    .reset (reset),
+    .addr  (st == S_INIT ? initSlot[2:0] : c),
+    .we    (st == S_INIT || (st == S_C0 && i == 2'd0) || (st == S_O2 && i == 2'd0 && active[c])),
+    .wd    (st == S_INIT ? 42'd0 : st == S_C0 ? {fb1, fbin, fbin} : {fb0, fb1, oVal}),
+    .rd    (fbQ)
+  );
+
   // ----------------------------------------------- combinational: clocking
-  wire [6:0] kc      = rKc[c];
-  wire [5:0] kf      = rKf[c];
-  wire [2:0] pms     = rPms[c][6:4];
-  wire [1:0] ams     = rPms[c][1:0];
+  wire [6:0] kc      = chKc;
+  wire [5:0] kf      = chKf;
+  wire [2:0] pms     = chPms[6:4];
+  wire [1:0] ams     = chPms[1:0];
   wire [4:0] keycode = kc[6:2];
   wire [4:0] ksr     = keycode >> (~qKsAr[7:6]);
   wire [5:0] cA      = effRate({qKsAr[4:0], 1'b0}, ksr);
@@ -1825,8 +1864,8 @@ module YM2151 #(
   wire [3:0] eInc = eRow[{eRel, 2'b00} +: 4];
 
   // ------------------------------------------------- combinational: output
-  wire [2:0] alg = rCon[c][2:0];
-  wire [2:0] fbk = rCon[c][5:3];
+  wire [2:0] alg = chCon[2:0];
+  wire [2:0] fbk = chCon[5:3];
   reg  [9:0] algRow;  // op2in 0, op3in 3:1, op4in 6:4, outputs O1 7, O2 8, O3 9
   always @* begin
     case (alg)
@@ -1855,7 +1894,7 @@ module YM2151 #(
   reg signed [14:0] modSrc, mod;
   always @* begin
     case (i)
-      2'd0: modSrc = fb0[c] + fb1[c];
+      2'd0: modSrc = fb0 + fb1;
       2'd1: modSrc = opSel({2'b00, algRow[0]}, opo[0], opo[1], opo[2]);
       2'd2: modSrc = opSel(algRow[3:1], opo[0], opo[1], opo[2]);
       default: modSrc = opSel(algRow[6:4], opo[0], opo[1], opo[2]);
@@ -1872,7 +1911,7 @@ module YM2151 #(
   wire [12:0] vol    = {1'b1, powQ, 2'b00} >> xsh;
   wire        noiseOp = i == 2'd3 && c == 3'd7 && rNoise[7];
   wire [10:0] nVol   = {envT ^ 10'h3ff, 1'b0};
-  wire signed [13:0] oVal = noiseOp ? (nstate ? -$signed({3'b000, nVol}) : $signed({3'b000, nVol})) :
+  assign oVal = noiseOp ? (nstate ? -$signed({3'b000, nVol}) : $signed({3'b000, nVol})) :
                             quiet ? 14'sd0 : sign ? -$signed({1'b0, vol}) : $signed({1'b0, vol});
   wire signed [15:0] chOut = opo[3] + (algRow[7] ? opo[0] : 14'sd0) + (algRow[8] ? opo[1] : 14'sd0)
                                     + (algRow[9] ? opo[2] : 14'sd0);
@@ -1941,14 +1980,7 @@ module YM2151 #(
           8'h1b: rCtw <= wd;
           default: ;
         endcase
-        if (wa[7:5] == 3'b001) begin
-          case (wa[4:3])
-            2'd0: rCon[wa[2:0]] <= wd;
-            2'd1: rKc [wa[2:0]] <= wd[6:0];
-            2'd2: rKf [wa[2:0]] <= wd[7:2];
-            default: rPms[wa[2:0]] <= wd[6:0];
-          endcase
-        end
+        // 20-3f go into chRam
       end
       if (st == S_IDLE && csmPend) begin
         liveC <= 32'hffffffff;
@@ -1958,9 +1990,7 @@ module YM2151 #(
       case (st)
         S_INIT: begin
           ostWe <= 1'b1; ostWa <= initSlot; ostWd <= {1'b0, EG_REL, 10'h3ff, 20'd0};
-          rCon[initSlot[2:0]] <= 8'hc0; rKc[initSlot[2:0]] <= 7'd0;
-          rKf[initSlot[2:0]] <= 6'd0; rPms[initSlot[2:0]] <= 7'd0;
-          fb0[initSlot[2:0]] <= 14'sd0; fb1[initSlot[2:0]] <= 14'sd0; fbin[initSlot[2:0]] <= 14'sd0;
+          // and chRam's and fbRam's records
           initSlot <= initSlot + 5'd1;
           if (initSlot == 5'd31) st <= S_IDLE;
         end
@@ -2013,7 +2043,7 @@ module YM2151 #(
         // an operator clocked (fm_operator::prepare, ::clock); its registers
         // and state are read at slot
         S_C0: begin
-          if (i == 2'd0) begin fb0[c] <= fb1[c]; fb1[c] <= fbin[c]; end
+          // i 0: fb0 <= fb1, fb1 <= fbin (fbRam)
           st <= S_C1;
         end
         S_C1: begin
@@ -2071,13 +2101,13 @@ module YM2151 #(
         end
         S_O2: begin
           opo[i] <= oVal;
-          if (i == 2'd0 && active[c]) fbin[c] <= oVal;
+          // i 0 and the channel active: fbin <= oVal (fbRam)
           i <= i + 2'd1;
           st <= i == 2'd3 ? S_O3 : S_O0;
         end
         S_O3: begin
-          if (active[c] && rCon[c][6]) accL <= accL + {{3{chOut[15]}}, chOut};
-          if (active[c] && rCon[c][7]) accR <= accR + {{3{chOut[15]}}, chOut};
+          if (active[c] && chCon[6]) accL <= accL + {{3{chOut[15]}}, chOut};
+          if (active[c] && chCon[7]) accR <= accR + {{3{chOut[15]}}, chOut};
           c <= c + 3'd1;
           st <= c == 3'd7 ? S_FIN : S_C0;
         end

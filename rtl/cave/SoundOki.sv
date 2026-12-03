@@ -59,6 +59,11 @@
 // While io_ss_own the engine reads and writes the state a 16-bit word at a
 // time at io_ss_addr: voice {chip, voice} at 0x10 v (0-7), the chips at
 // 0x100 (0-0x13).
+//
+// The voices' registers are four small RAMs (CaveVoiceRam), one for each
+// voice of a chip, at the chip: a start writes the voices it starts on one
+// clock. Whether a voice is on its last nibble, which the status needs for
+// all eight at once, is kept beside them in flip-flops (vLast).
 
 `default_nettype none
 
@@ -115,13 +120,9 @@ module SoundOki #(
   wire [19:0] outNext = outAcc + 20'd2646;
 
   // --------------------------------------------------- the voices' state
-  reg         vPlaying [0:7];         // index {chip, voice}
-  reg  [17:0] vBase    [0:7];
-  reg  [19:0] vSample  [0:7];
-  reg  [19:0] vCount   [0:7];
-  reg  [5:0]  vVolume  [0:7];
-  reg  signed [11:0] vSignal [0:7];
-  reg  [5:0]  vStep    [0:7];
+  // index {chip, voice}; the rest a record a voice (rec*, below)
+  reg         vPlaying [0:7];
+  reg  [7:0]  vLast;                  // vSample + 1 >= vCount
   reg  [7:0]  bank     [0:7];         // the NMK112
   reg  [6:0]  command  [0:1];         // the phrase picked, if commandSet
   reg  [1:0]  commandSet;
@@ -136,8 +137,7 @@ module SoundOki #(
     integer k;
     begin
       for (k = 0; k < 4; k = k + 1)
-        endsNow[k] = vPlaying[{c, k[1:0]}] &&
-                     (vSample[{c, k[1:0]}] + 20'd1 >= vCount[{c, k[1:0]}]);
+        endsNow[k] = vPlaying[{c, k[1:0]}] && vLast[{c, k[1:0]}];
     end
   endfunction
 
@@ -180,6 +180,25 @@ module SoundOki #(
   wire [2:0]  vi = {chip, voice};
   wire        pop = state == S_IDLE && qCount != 5'd0;
 
+  // ---- the voices' records: {base 18, sample 20, count 20, volume 6,
+  // signal 12, step 6}, the voice of the chip in RAM v at the chip – the
+  // engine's voice (ssV) while it owns the chip, else {chip, voice}
+  wire [2:0]  ssV     = io_ss_addr[6:4];
+  wire        ssVoice = !io_ss_addr[8] && !io_ss_addr[7] && io_ss_addr[3:0] < 4'd8;
+  wire        ssChip  = io_ss_addr[8] && io_ss_addr[7:5] == 3'd0 && io_ss_addr[4:0] < 5'd20;
+  wire [81:0] recQ [0:3];
+  wire [81:0] rec  = recQ[io_ss_own ? ssV[1:0] : voice];
+  wire [17:0] vBase   = rec[81:64];
+  wire [19:0] vSample = rec[63:44];
+  wire [19:0] vCount  = rec[43:24];
+  wire [5:0]  vVolume = rec[23:18];
+  wire signed [11:0] vSignal = rec[17:6];
+  wire [5:0]  vStep   = rec[5:0];
+  wire        recRead = state == S_READ && io_rom_valid && romPending;
+  wire [19:0] nextSample = vSample + 20'd1;
+  reg  [81:0] recD;
+  reg  [3:0]  recWe;
+
   // the NMK112: the chip's address to the image's
   wire [1:0]  quarter  = readAddr[17:16];
   wire        inTable  = readAddr[17:10] == 8'h00;
@@ -217,20 +236,20 @@ module SoundOki #(
   endfunction
 
   // the voice's next nibble through the ADPCM
-  wire [3:0]  nibble   = vSample[vi][0] ? io_rom_dout[3:0] : io_rom_dout[7:4];
-  wire [10:0] sv       = stepval(vStep[vi]);
+  wire [3:0]  nibble   = vSample[0] ? io_rom_dout[3:0] : io_rom_dout[7:4];
+  wire [10:0] sv       = stepval(vStep);
   wire [12:0] mag      = (nibble[2] ? {2'd0, sv} : 13'd0) +
                          (nibble[1] ? {3'd0, sv[10:1]} : 13'd0) +
                          (nibble[0] ? {4'd0, sv[10:2]} : 13'd0) +
                          {5'd0, sv[10:3]};
-  wire signed [13:0] sum = {{2{vSignal[vi][11]}}, vSignal[vi]} +
+  wire signed [13:0] sum = {{2{vSignal[11]}}, vSignal} +
                            (nibble[3] ? -$signed({1'b0, mag}) : $signed({1'b0, mag}));
   wire signed [11:0] newSignal = (sum > 14'sd2047)  ? 12'sd2047 :
                                  (sum < -14'sd2048) ? 12'h800 : sum[11:0];
   wire signed [7:0]  shift = nibble[2] ? $signed({5'd0, nibble[1:0], 1'b0} + 8'd2) : -8'sd1;
-  wire signed [7:0]  stepSum = $signed({2'b00, vStep[vi]}) + shift;
+  wire signed [7:0]  stepSum = $signed({2'b00, vStep}) + shift;
   wire [5:0]  newStep = (stepSum > 8'sd48) ? 6'd48 : (stepSum < 8'sd0) ? 6'd0 : stepSum[5:0];
-  wire signed [18:0] product = newSignal * $signed({1'b0, vVolume[vi]});
+  wire signed [18:0] product = newSignal * $signed({1'b0, vVolume});
 
   // the phrase's start and stop, and which voices it starts
   wire [17:0] phraseStart = {phraseBytes[41:40], phraseBytes[39:32], phraseBytes[31:24]};
@@ -244,22 +263,63 @@ module SoundOki #(
   wire signed [20:0] mix  = $signed(mix0[27:8]) + $signed({io_sample_1[19], io_sample_1[19:1]});
   wire [15:0] mixClamped  = (mix > 21'sd32767) ? 16'h7fff : (mix < -21'sd32768) ? 16'h8000 : mix[15:0];
 
+  // what is written into the records: a word from the engine, a start (the
+  // same record for each voice it starts), or a voice's nibble played
+  integer j;
+  always @(*) begin
+    recD = rec;
+    recWe = 4'h0;
+    if (io_ss_own) begin
+      case (io_ss_addr[2:0])
+        3'd0: recD[17:6]  = io_ss_d[11:0];
+        3'd1: begin recD[23:18] = io_ss_d[15:10]; recD[5:0] = io_ss_d[5:0]; end
+        3'd2: recD[81:80] = io_ss_d[1:0];
+        3'd3: recD[79:64] = io_ss_d;
+        3'd4: recD[63:60] = io_ss_d[3:0];
+        3'd5: recD[59:44] = io_ss_d;
+        3'd6: recD[43:40] = io_ss_d[3:0];
+        default: recD[39:24] = io_ss_d;
+      endcase
+      if (io_ss_we && ssVoice)
+        recWe[ssV[1:0]] = 1'b1;
+    end else if (state == S_START) begin
+      recD = {phraseStart, 20'd0, phraseLength, 1'b0, volume(ev[3:0]), 12'sd0, 6'd0};
+      for (j = 0; j < 4; j = j + 1)
+        recWe[j] = startMask[j] && !vPlaying[{chip, j[1:0]}] && !phraseNone;
+    end else begin
+      recD[63:44] = nextSample;
+      recD[17:6]  = newSignal;
+      recD[5:0]   = newStep;
+      recWe[voice] = recRead;
+    end
+  end
+  genvar g;
+  generate
+    for (g = 0; g < 4; g = g + 1) begin : voiceRams
+      CaveVoiceRam #(.WIDTH (82), .ADDR_WIDTH (1)) ram (
+        .clock (clock),
+        .reset (reset),
+        .addr  (io_ss_own ? ssV[2] : chip),
+        .we    (recWe[g]),
+        .wd    (recD),
+        .rd    (recQ[g])
+      );
+    end
+  endgenerate
+
   // ---- save states: the engine's word port
-  wire [2:0] ssV     = io_ss_addr[6:4];
-  wire       ssVoice = !io_ss_addr[8] && !io_ss_addr[7] && io_ss_addr[3:0] < 4'd8;
-  wire       ssChip  = io_ss_addr[8] && io_ss_addr[7:5] == 3'd0 && io_ss_addr[4:0] < 5'd20;
   always @(*) begin
     io_ss_q = 16'h0000;
     if (ssVoice)
       case (io_ss_addr[2:0])
-        3'd0: io_ss_q = {vPlaying[ssV], 3'd0, vSignal[ssV]};
-        3'd1: io_ss_q = {vVolume[ssV], 4'd0, vStep[ssV]};
-        3'd2: io_ss_q = {14'd0, vBase[ssV][17:16]};
-        3'd3: io_ss_q = vBase[ssV][15:0];
-        3'd4: io_ss_q = {12'd0, vSample[ssV][19:16]};
-        3'd5: io_ss_q = vSample[ssV][15:0];
-        3'd6: io_ss_q = {12'd0, vCount[ssV][19:16]};
-        default: io_ss_q = vCount[ssV][15:0];
+        3'd0: io_ss_q = {vPlaying[ssV], 3'd0, vSignal};
+        3'd1: io_ss_q = {vVolume, 4'd0, vStep};
+        3'd2: io_ss_q = {14'd0, vBase[17:16]};
+        3'd3: io_ss_q = vBase[15:0];
+        3'd4: io_ss_q = {12'd0, vSample[19:16]};
+        3'd5: io_ss_q = vSample[15:0];
+        3'd6: io_ss_q = {12'd0, vCount[19:16]};
+        default: io_ss_q = vCount[15:0];
       endcase
     else if (ssChip)
       case (io_ss_addr[4:0])
@@ -295,10 +355,9 @@ module SoundOki #(
       okiPhase <= 1'b0;
       outAcc <= 20'd0;
       for (i = 0; i < 8; i = i + 1) begin
-        vPlaying[i] <= 1'b0;  vBase[i] <= 18'd0;   vSample[i] <= 20'd0;
-        vCount[i] <= 20'd0;   vVolume[i] <= 6'd0;  vSignal[i] <= 12'sd0;
-        vStep[i] <= 6'd0;     bank[i] <= 8'd0;
+        vPlaying[i] <= 1'b0;  bank[i] <= 8'd0;
       end
+      vLast <= 8'hff;                 // 0 + 1 >= 0
       command[0] <= 7'd0;  command[1] <= 7'd0;  commandSet <= 2'b00;
       busy[0] <= 4'h0;     busy[1] <= 4'h0;
       pendingStart[0] <= 4'h0;  pendingStart[1] <= 4'h0;
@@ -310,17 +369,12 @@ module SoundOki #(
       io_sample_0 <= 20'sd0;
       io_sample_1 <= 20'sd0;
     end else if (io_ss_own) begin
-      if (io_ss_we && ssVoice)
-        case (io_ss_addr[2:0])
-          3'd0: begin vPlaying[ssV] <= io_ss_d[15]; vSignal[ssV] <= io_ss_d[11:0]; end
-          3'd1: begin vVolume[ssV] <= io_ss_d[15:10]; vStep[ssV] <= io_ss_d[5:0]; end
-          3'd2: vBase[ssV][17:16] <= io_ss_d[1:0];
-          3'd3: vBase[ssV][15:0] <= io_ss_d;
-          3'd4: vSample[ssV][19:16] <= io_ss_d[3:0];
-          3'd5: vSample[ssV][15:0] <= io_ss_d;
-          3'd6: vCount[ssV][19:16] <= io_ss_d[3:0];
-          default: vCount[ssV][15:0] <= io_ss_d;
-        endcase
+      // a voice's words go into its record (voiceRams); vLast follows it
+      if (io_ss_we && ssVoice) begin
+        if (io_ss_addr[2:0] == 3'd0)
+          vPlaying[ssV] <= io_ss_d[15];
+        vLast[ssV] <= recD[63:44] + 20'd1 >= recD[43:24];
+      end
       if (io_ss_we && ssChip)
         case (io_ss_addr[4:0])
           5'd0:  {bank[0], bank[1]} <= io_ss_d;
@@ -469,7 +523,7 @@ module SoundOki #(
         // a sample: each voice of the chip in turn
         S_VOICE:
           if (vPlaying[vi]) begin
-            readAddr <= vBase[vi] + vSample[vi][18:1];
+            readAddr <= vBase + vSample[18:1];
             state <= S_READ;
           end else if (voice == 2'd3)
             finishChip(acc);
@@ -478,10 +532,9 @@ module SoundOki #(
 
         S_READ:
           if (io_rom_valid && romPending) begin
-            vSignal[vi] <= newSignal;
-            vStep[vi] <= newStep;
-            vSample[vi] <= vSample[vi] + 20'd1;
-            if (vSample[vi] + 20'd1 >= vCount[vi])
+            // signal, step and sample into the record (voiceRams)
+            vLast[vi] <= nextSample + 20'd1 >= vCount;
+            if (nextSample >= vCount)
               vPlaying[vi] <= 1'b0;
             if (voice == 2'd3)
               finishChip(acc + {{1{product[18]}}, product});
@@ -505,13 +558,9 @@ module SoundOki #(
         S_START: begin
           for (i = 0; i < 4; i = i + 1)
             if (startMask[i] && !vPlaying[{chip, i[1:0]}] && !phraseNone) begin
+              // the record into voiceRams
               vPlaying[{chip, i[1:0]}] <= 1'b1;
-              vBase[{chip, i[1:0]}] <= phraseStart;
-              vSample[{chip, i[1:0]}] <= 20'd0;
-              vCount[{chip, i[1:0]}] <= {phraseLength, 1'b0};
-              vSignal[{chip, i[1:0]}] <= 12'sd0;
-              vStep[{chip, i[1:0]}] <= 6'd0;
-              vVolume[{chip, i[1:0]}] <= volume(ev[3:0]);
+              vLast[{chip, i[1:0]}] <= 20'd1 >= {phraseLength, 1'b0};
             end
           state <= S_IDLE;
         end

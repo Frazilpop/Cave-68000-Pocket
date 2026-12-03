@@ -126,7 +126,7 @@ module cave68000_mem #(
 `elsif CAVE_Z80
   wire [3:0] gameIndex = (game == 4'd10) ? 4'd10 : 4'd9;
 `else
-  wire [3:0] gameIndex = (game[2:0] == 3'd7) ? 4'd1 : {1'b0, game[2:0]};
+  wire [3:0] gameIndex = (game[2:0] == 3'd7 || game[2:0] == 3'd2) ? 4'd1 : {1'b0, game[2:0]};
 `endif
   wire [31:0] off_ee, off_snd, off_l0, off_l1, off_l2, off_spr;
   CaveGameConfig cfg (

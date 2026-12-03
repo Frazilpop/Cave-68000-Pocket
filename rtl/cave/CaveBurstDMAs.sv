@@ -185,11 +185,19 @@ module CaveFramebufferClearDma(
 
   wire       start = io_start & ~busyReg & (|io_wordsPerLine) & (|io_lines);
   wire       burstDone = busyReg & io_out_burstDone;
-  wire [8:0] remainingWords = {1'b0, wordsPerLineReg} - {1'b0, wordReg};
-  wire [7:0] burstLength =
-    (remainingWords > {1'b0, MAX_BURST_LENGTH})
-      ? MAX_BURST_LENGTH
-      : remainingWords[7:0];
+  // The burst's length, min(words left in the line, 64), is a function of
+  // wordReg and wordsPerLineReg alone, so it is kept in a register written
+  // with them (always equal to it): the frame buffer ends a burst on it, and
+  // working it out from wordReg on the same clock put the subtract and the
+  // compare in a loop back through the frame buffer's beat count.
+  reg  [7:0] burstLength;
+  function [7:0] lengthFrom(input [7:0] words, input [7:0] word);
+    reg [8:0] left;
+    begin
+      left = {1'b0, words} - {1'b0, word};
+      lengthFrom = (left > {1'b0, MAX_BURST_LENGTH}) ? MAX_BURST_LENGTH : left[7:0];
+    end
+  endfunction
   wire [8:0] nextWord = {1'b0, wordReg} + {1'b0, burstLength};
   wire       lineDone = nextWord >= {1'b0, wordsPerLineReg};
   wire       lastLine = lineReg == (linesReg - 9'd1);
@@ -201,6 +209,7 @@ module CaveFramebufferClearDma(
       wordReg <= 8'd0;
       wordsPerLineReg <= 8'd0;
       linesReg <= 9'd0;
+      burstLength <= 8'd0;
     end
     else begin
       if (start) begin
@@ -209,19 +218,23 @@ module CaveFramebufferClearDma(
         wordReg <= 8'd0;
         wordsPerLineReg <= io_wordsPerLine;
         linesReg <= io_lines;
+        burstLength <= lengthFrom(io_wordsPerLine, 8'd0);
       end
       else if (burstDone) begin
         if (lineDone & lastLine) begin
           busyReg <= 1'b0;
           lineReg <= 9'd0;
           wordReg <= 8'd0;
+          burstLength <= lengthFrom(wordsPerLineReg, 8'd0);
         end
         else if (lineDone) begin
           lineReg <= lineReg + 9'd1;
           wordReg <= 8'd0;
+          burstLength <= lengthFrom(wordsPerLineReg, 8'd0);
         end
         else begin
           wordReg <= nextWord[7:0];
+          burstLength <= lengthFrom(wordsPerLineReg, nextWord[7:0]);
         end
       end
     end

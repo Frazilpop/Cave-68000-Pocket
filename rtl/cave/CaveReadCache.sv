@@ -10,6 +10,10 @@
 // the Pocket's part missed. And io_flush, for a save state's settle point:
 // from IDLE back to INIT, which sweeps every entry invalid as at reset, with
 // the LRU bits cleared, so two runs leave it with the same empty cache.
+// And the entry written after a fill is the fill's own (valid, not dirty, the
+// request's tag, the four words the burst brought): the selected way's entry
+// was copied in at CHECK, but a fill overwrites all of it, and nothing here
+// ever sets the dirty bit, so the copy (a line-wide multiplexer) is gone.
 
 module CaveReadCache #(
   parameter IN_ADDR_WIDTH = 20,
@@ -62,9 +66,6 @@ module CaveReadCache #(
   reg                       valid_reg;
   reg  [DEPTH-1:0]          lru_reg;
   reg                       way_reg;
-  reg                       entry_valid;
-  reg                       entry_dirty;
-  reg  [TAG_WIDTH-1:0]      entry_tag;
   reg  [15:0]               entry_word_0;
   reg  [15:0]               entry_word_1;
   reg  [15:0]               entry_word_2;
@@ -89,8 +90,6 @@ module CaveReadCache #(
   wire [ENTRY_WIDTH-1:0] way_b_data;
   wire                   way_a_valid = way_a_data[ENTRY_WIDTH-1];
   wire                   way_b_valid = way_b_data[ENTRY_WIDTH-1];
-  wire                   way_a_dirty = way_a_data[ENTRY_WIDTH-2];
-  wire                   way_b_dirty = way_b_data[ENTRY_WIDTH-2];
   wire [TAG_WIDTH-1:0]   way_a_tag = way_a_data[ENTRY_WIDTH-3:64];
   wire [TAG_WIDTH-1:0]   way_b_tag = way_b_data[ENTRY_WIDTH-3:64];
   wire [63:0]            way_a_line = way_a_data[63:0];
@@ -102,11 +101,6 @@ module CaveReadCache #(
   wire                   lru_way = lru_shifted[0];
   // This value is sampled only in STATE_CHECK: the hit way, or on a miss the
   // least recently used one.
-  wire                   selected_way = state_check ? (hit ? ~hit_a : lru_way) : way_reg;
-  wire                   selected_valid = selected_way ? way_b_valid : way_a_valid;
-  wire                   selected_dirty = selected_way ? way_b_dirty : way_a_dirty;
-  wire [TAG_WIDTH-1:0]   selected_tag = selected_way ? way_b_tag : way_a_tag;
-  wire [63:0]            selected_line = selected_way ? way_b_line : way_a_line;
 
   wire [15:0]            fill_word_0 =
     fill_word_index == 2'd0 ? io_out_dout : entry_word_0;
@@ -118,7 +112,7 @@ module CaveReadCache #(
     fill_word_index == 2'd3 ? io_out_dout : entry_word_3;
   wire [63:0]            fill_line = {fill_word_3, fill_word_2, fill_word_1, fill_word_0};
   wire [ENTRY_WIDTH-1:0] write_entry =
-    state_write ? {entry_valid, entry_dirty, entry_tag, entry_word_3, entry_word_2, entry_word_1, entry_word_0}
+    state_write ? {1'b1, 1'b0, request_tag, entry_word_3, entry_word_2, entry_word_1, entry_word_0}
                 : {ENTRY_WIDTH{1'b0}};
   wire                   write_way_a = state_init | (state_write & ~way_reg);
   wire                   write_way_b = state_init | (state_write & way_reg);
@@ -225,9 +219,6 @@ module CaveReadCache #(
       valid_reg <= 1'b0;
       lru_reg <= {DEPTH{1'b0}};
       way_reg <= 1'b0;
-      entry_valid <= 1'b0;
-      entry_dirty <= 1'b0;
-      entry_tag <= {TAG_WIDTH{1'b0}};
       entry_word_0 <= 16'd0;
       entry_word_1 <= 16'd0;
       entry_word_2 <= 16'd0;
@@ -257,20 +248,10 @@ module CaveReadCache #(
 
       valid_reg <= (state_check & hit) | (fill_word_valid & request_rd & fill_word_done);
 
-      if (state_check) begin
+      if (state_check)
         lru_reg <= hit ? set_lru_bit(lru_reg, request_index, hit_a)
                        : set_lru_bit(lru_reg, request_index, ~lru_way);
-        entry_valid <= selected_valid;
-        entry_dirty <= selected_dirty;
-        entry_tag <= selected_tag;
-        entry_word_0 <= selected_line[15:0];
-        entry_word_1 <= selected_line[31:16];
-        entry_word_2 <= selected_line[47:32];
-        entry_word_3 <= selected_line[63:48];
-      end
-      else if (fill_word_valid) begin
-        entry_valid <= 1'b1;
-        entry_tag <= request_tag;
+      if (fill_word_valid) begin
         if (fill_word_index == 2'd0)
           entry_word_0 <= io_out_dout;
         if (fill_word_index == 2'd1)
