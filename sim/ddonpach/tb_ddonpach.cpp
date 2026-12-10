@@ -646,7 +646,7 @@ int main(int argc, char** argv) {
     int after_k = 0;
     uint32_t snd_crc = 0;
     unsigned frz_line = 0, frz_voices = 0, frz_frame = 0;
-    bool frz_prev = false;
+    bool frz_prev = false, frz_dirty = false;
     auto write_state = [&](const char* path) {
         FILE* f = fopen(path, "wb");
         if (!f) { perror(path); exit(1); }
@@ -658,6 +658,9 @@ int main(int argc, char** argv) {
                 "bus words with no DTACK so far %u\n",
                 path, frz_frame, frz_line, n, pc, sbuf[0x68] ? " (STOP)" : "",
                 __builtin_popcount(frz_voices), (unsigned)t->ss_nodtack);
+        if (frz_dirty)
+            fprintf(stderr, "state: the bank on screen was written after its draw began: a loaded run's "
+                    "first picture may differ\n");
     };
 #ifndef POCKET_MEM
     // FX68K_DUMP: the 68000's internal latches at the let-go, to compare two runs
@@ -964,8 +967,9 @@ int main(int argc, char** argv) {
             if (t->fb_rows_written != rows_seen) { rows_seen = t->fb_rows_written; draw_end = cyc; }
         }
 #endif
-        // ---- save-state measurements: on clk, then at each clk_cpu edge
-        if (ssm) {
+        // ---- save-state measurements: on clk, then at each clk_cpu edge (and,
+        // for a save, whether the bank on screen was written after its draw began)
+        if (ssm || save_path) {
             bool vb = t->vblank;
             if (vb && !M.vb_prev) { M.vb_rise = cyc; M.layer_first = M.tile_first = -1; }
             M.vb_prev = vb;
@@ -979,7 +983,7 @@ int main(int argc, char** argv) {
             if (M.drawing && idle && !M.idle_prev) { M.draw_len = cyc - M.draw_cyc; M.drawing = false; }
             M.idle_prev = idle;
             if (t->dbg_draw_start) {
-                if (M.on) {
+                if (M.on && ssm) {
                     fprintf(ssm, "%d,%d,%ld,%d,%d,%d,%d,%d,%d,%d,%ld,%llu,%ld,%llu,%llu,%ld,%ld,%ld,%ld\n", frame, M.bank,
                             M.wr_before, M.swaps, M.line, M.vb, M.clean, M.clean_rtl, M.pulses, M.bank_sw,
                             M.wr_window, M.swaps ? (unsigned long long)((cyc - M.swap_cyc) / 3) : 0ull,
@@ -1027,6 +1031,7 @@ int main(int argc, char** argv) {
             bool fz = t->dbg_freeze;
             if (fz && !frz_prev && (br ? (ps == P_ACK || ps == P_POLL) : wst == W_ASKWAIT)) {
                 frz_line = t->dbg_vpos; frz_voices = t->dbg_voices; frz_frame = frame;
+                frz_dirty = M.wr_before + M.wr_window > 0;
             }
             frz_prev = fz;
             // the window's words, as the engine times them

@@ -17,7 +17,12 @@
 // The swap's clear runs on and is waited for. The page on screen then holds the list of the
 // bank the last draw read, with the registers it read (drawn_*); the other
 // page is clear. If vblank falls before the point, the park is let go and
-// the next frame tries; after 120 frames the save is an error.
+// the next frame tries; after 120 frames the save is an error. After 30
+// tries a frame whose drawn bank was written qualifies as well: Air Gallet
+// in play writes the sprite bank register twice a frame and rewrites the
+// bank on screen after its draw, so an exact frame may be a second or more
+// away. A load then redraws that bank as it now is, and its first picture
+// shows the sprites as the next draw would; nothing after it differs.
 //
 // LETTING GO, a save's and a load's alike: at the next vblank rise (the
 // settle point S) the board's read caches are emptied and the SDRAM asked
@@ -68,6 +73,18 @@
 //   20000 sprite RAM          30000 work RAM            40000 palette
 // Every RAM is read and written at its 68000 address with ordinary bus
 // cycles through Main's own decode (ss_bus), so no RAM array is touched.
+//
+// THE Z80 BOARD (BITSTREAM 2: Air Gallet, Sailor Moon). Its sound is
+// SoundZ80's port, file words 0200-2fff (bytes 00400-05fff: the OKIs, the
+// YM2151, the Z80's registers, the board's words and FIFO, its 8 KB of
+// RAM). Once the 68000 is parked the Z80 is asked to park too (ss_parkz),
+// and the freeze waits for it as for the chips (snd_quiet). After the
+// 68000 is put back, so is the Z80 (z_go, z_save; z_done), a save's from
+// where it stands and a load's from its reset. Sailor Moon's layers are
+// whole 038 windows, their scratchpads real RAM; its four RAM words
+// (110000, 410000, 510000, 908000) go through the bus at file words
+// 00d0-00d3, and its tile bank, the 2 ms IRQ and its count are board
+// words 7 and 8 (sm_*).
 
 `default_nettype none
 
@@ -193,13 +210,21 @@ module cave68000_state #(
     input  wire         ee_wait_n,
     input  wire         ee_valid,
 
-    // ---- the sound
+    // ---- the sound (main and DonPachi: snd_a[8:0])
     input  wire         snd_quiet,
     output wire         snd_own,
-    output wire [8:0]   snd_a,
+    output wire [13:0]  snd_a,
     output wire         snd_we,
     output wire [15:0]  snd_d,
     input  wire [15:0]  snd_q,
+
+    // ---- the Z80 board: its Z80 parked and put back; Sailor Moon's words
+    output wire         ss_parkz,
+    output reg          z_go,
+    output reg          z_save,
+    input  wire         z_done,
+    input  wire [17:0]  sm_q,           // {tile bank, the 2 ms IRQ, its count}
+    output wire [1:0]   sm_we,          // board word 7, 8 (data regs_d)
 
     // ---- for the harness: the bus cycles that found no DTACK
     output reg  [15:0]  dbg_nodtack
@@ -238,12 +263,18 @@ module cave68000_state #(
     // file slot it fills (the rest reads 0)
     logic [22:0] a_l0, a_l1, a_l2, a_spr, a_wram, a_pal;
     logic [15:0] n_l0, n_l1, n_l2, n_pal;
+    wire         gsm = game == 4'd9 || game == 4'd10;    // Air Gallet, Sailor Moon
     always_comb begin
         a_l0 = 23'h280000; a_l1 = 23'h300000; a_l2 = 23'h380000;     // 500000 600000 700000
         n_l0 = 16'h4000;   n_l1 = 16'h4000;   n_l2 = 16'h4000;
         a_spr = 23'h200000; a_wram = 23'h080000;                      // 400000 100000
         a_pal = 23'h600000; n_pal = 16'h8000;                         // c00000
         case (game)
+            4'd9, 4'd10: begin                 // agallet, sailormn
+                a_l0 = 23'h400000; a_l1 = 23'h440000; a_l2 = 23'h480000; // 800000 880000 900000
+                a_spr = 23'h280000;                                   // 500000
+                a_pal = 23'h200000;                                   // 400000
+            end
             4'd0: begin                        // feversos
                 n_l2 = 16'h0;
                 a_pal = 23'h384000; n_pal = 16'h0800;                 // 708000, 4 KB
@@ -274,7 +305,8 @@ module cave68000_state #(
     wire in_ctl  = ea >= 18'hA0  && ea < 18'hCC;
     wire in_eec  = ea >= 18'h100 && ea < 18'h104;
     wire in_ees  = ea >= 18'h180 && ea < 18'h1C0;
-    wire in_snd  = ea >= 18'h200 && ea < 18'h400;
+    wire in_snd  = ea >= 18'h200 && ea < (BITSTREAM == 16'd2 ? 18'h3000 : 18'h400);
+    wire in_smw  = gsm && ea >= 18'hD0 && ea < 18'hD4;    // Sailor Moon's RAM words
     wire in_l0   = ea >= 18'h4000  && ea < 18'h8000;
     wire in_l1   = ea >= 18'h8000  && ea < 18'hC000;
     wire in_l2   = ea >= 18'hC000  && ea < 18'h10000;
@@ -290,7 +322,7 @@ module cave68000_state #(
     // which Main keeps as one open-bus word (among its control words, saved
     // there); it reads 0, so it is left out here. A layer on the 8x8 map
     // alone (ddonpach's and donpachi's layer 2) is 16 KB of 8x8 VRAM.
-    wire scratch = offl >= 16'h0C00 && offl < 16'h2000;
+    wire scratch = !gsm && offl >= 16'h0C00 && offl < 16'h2000;
     logic        e_bus;
     logic [22:0] e_bus_a;
     always_comb begin
@@ -303,6 +335,15 @@ module cave68000_state #(
         else if (in_spr)                 begin e_bus = 1'b1; e_bus_a = a_spr  + 23'(off); end
         else if (in_wram)                begin e_bus = 1'b1; e_bus_a = a_wram + 23'(off); end
         else if (in_pal  && off < n_pal) begin e_bus = 1'b1; e_bus_a = a_pal  + 23'(off); end
+        else if (in_smw) begin
+            e_bus = 1'b1;
+            case (ea[1:0])
+                2'd0: e_bus_a = 23'h088000;    // 110000
+                2'd1: e_bus_a = 23'h208000;    // 410000
+                2'd2: e_bus_a = 23'h288000;    // 510000
+                default: e_bus_a = 23'h484000; // 908000
+            endcase
+        end
     end
 
     // ================================================================ a word at a time
@@ -310,7 +351,10 @@ module cave68000_state #(
     logic [4:0]  e_cnt;
     logic [15:0] e_wd;
 
-    // ---- bus cycles: AS with both strobes, DTACK, two clocks, AS off
+    // ---- bus cycles: the address two clocks ahead of AS (as the 68000's:
+    // pocket_sram reads the address off the bus a clock before the strobe and
+    // takes the word three clocks after it reached the pins), AS with both
+    // strobes, DTACK, two clocks, AS off
     typedef enum logic [2:0] { B_IDLE, B_ADDR, B_AS, B_HOLD, B_END } bst_t;
     bst_t        b_st;
     logic [2:0]  b_cnt;
@@ -322,7 +366,10 @@ module cave68000_state #(
         end else begin
             case (b_st)
                 B_IDLE: ;
-                B_ADDR: begin ss_as <= 1'b1; b_cnt <= '0; b_st <= B_AS; end
+                B_ADDR: begin
+                    b_cnt <= b_cnt + 3'd1;
+                    if (b_cnt == 3'd1) begin ss_as <= 1'b1; b_cnt <= '0; b_st <= B_AS; end
+                end
                 B_AS: begin
                     b_cnt <= b_cnt + 3'd1;
                     if (bus_dtack) begin b_cnt <= '0; b_st <= B_HOLD; end
@@ -346,6 +393,7 @@ module cave68000_state #(
                 ss_a  <= e_bus_a;
                 ss_rw <= rd_busy;
                 ss_d  <= e_wd;
+                b_cnt <= '0;
                 b_st  <= B_ADDR;
             end
         end
@@ -377,8 +425,10 @@ module cave68000_state #(
     assign regs_a  = o_regs[4:0];
     assign regs_d  = e_wd;
     assign regs_we = wr_busy && in_regs && e_cnt == 5'd0;
+    assign sm_we   = {2{wr_busy && in_brd && e_cnt == 5'd0 && gsm}} &
+                     {o_brd[4:0] == 5'd8, o_brd[4:0] == 5'd7};
 
-    assign snd_a  = 9'(ea - 18'h200);
+    assign snd_a  = ea[13:0];                          // (main and DonPachi: ea - 0x200 in bits 8-0)
     assign snd_d  = e_wd;
     assign snd_we = wr_busy && in_snd && e_cnt == 5'd0;
 
@@ -533,7 +583,7 @@ module cave68000_state #(
     typedef enum logic [4:0] {
         E_RUN, E_SEEK, E_ARM, E_QUAL, E_PARK, E_FROZEN, E_WAITS, E_WAITN,
         E_LSTOP, E_LOADING, E_SDUMP, E_R0, E_R1, E_R2, E_R3, E_R4,
-        E_D0, E_D1, E_D2, E_D3, E_D4
+        E_D0, E_D1, E_D2, E_D3, E_D4, E_Z0, E_Z1
     } est_t;
     est_t st;
 
@@ -548,12 +598,14 @@ module cave68000_state #(
     assign ss_status  = err ? 2'd3 : st == E_RUN ? 2'd0 : (ready || st == E_WAITS || st == E_WAITN) ? 2'd2 : 2'd1;
     assign ss_loading = loaded || (st >= E_LSTOP && !feed_save);
     assign snd_own    = st == E_FROZEN || st == E_LOADING || (st >= E_WAITS && st != E_RUN);
+    assign ss_parkz   = BITSTREAM == 16'd2 && st == E_PARK && ok68 && !stopirq && !retry;
 
     always_ff @(posedge clk) begin
         // pulses
         fx_srwe <= 1'b0; fx_miscwe <= 1'b0; fx_grpwe <= 1'b0; fx_clkwe <= 1'b0; fx_phasewe <= 1'b0;
         fx_holdwe <= 1'b0; fx_kill <= 1'b0; ssp_we <= 1'b0;
         ctl_we <= 1'b0; eec_we <= 1'b0; ss_settle <= 1'b0; ss_swap <= 1'b0; ss_draw <= 1'b0;
+        z_go <= 1'b0;
 
         // ---- a word at a time
         if (ss_rd && ready) begin
@@ -582,6 +634,8 @@ module cave68000_state #(
                 5'd4: ss_do <= {7'd0, drawn_ox};
                 5'd5: ss_do <= {7'd0, drawn_oy};
                 5'd6: ss_do <= sv_hold;
+                5'd7: ss_do <= gsm ? {14'd0, sm_q[17:16]} : 16'h0000;
+                5'd8: ss_do <= gsm ? sm_q[15:0] : 16'h0000;
                 default: ;
             endcase
             if (in_68k) begin
@@ -683,7 +737,7 @@ module cave68000_state #(
         E_QUAL: begin
             cnt <= cnt + 8'd1;
             if (cnt == 8'd3) begin
-                if (swap_clean && !bank_dirty && !pulses) st <= E_PARK;
+                if (swap_clean && (!bank_dirty || tries >= 7'd30) && !pulses) st <= E_PARK;
                 else begin
                     ss_park68 <= 1'b0;
                     tries <= tries + 7'd1;
@@ -824,8 +878,17 @@ module cave68000_state #(
             end
             if (cnt == 8'd5) begin
                 cnt <= '0;
-                st <= feed_save ? E_FROZEN : E_D0;              // a save's 68000 is back
+                st <= BITSTREAM == 16'd2 ? E_Z0 :               // the Z80 next
+                      feed_save ? E_FROZEN : E_D0;              // a save's 68000 is back
             end
+        end
+
+        // ---- the Z80 board's Z80, put back at its boundary
+        E_Z0: begin z_go <= 1'b1; z_save <= feed_save; wait_t <= '0; st <= E_Z1; end
+        E_Z1: begin
+            wait_t <= wait_t + 22'd1;
+            if (z_done && !z_go) begin cnt <= '0; st <= feed_save ? E_FROZEN : E_D0; end
+            else if (&wait_t) begin err <= 1'b1; cnt <= '0; st <= feed_save ? E_FROZEN : E_D0; end
         end
 
         // ---- the sprites: the page on screen drawn again, the other cleared

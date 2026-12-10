@@ -30,6 +30,15 @@
 //     16 x (256 - TB) samples less the samples made mod 16, busy for 64 phiM
 //     clocks after a data write.
 //
+// A save state reads and writes the chip a 16-bit word at a time while it
+// stands between samples (io_ss_quiet: idle, no sample due or falling due
+// on this clock, no write queued) and the board owns it (io_ss_own, the clocks held): each
+// operator's registers and state at 8 x its slot (0x000-0x0ff), each
+// channel's record at 0x100 + 8 x the channel, the chip's own words at
+// 0x140 (the list at io_ss_q). A word written lands a clock after the
+// strobe, into the arrays through their own write ports, a record's other
+// fields as they read; a write has none of a register write's side effects.
+//
 // A sample is begun on every 64th phiM clock (cen). A write that comes while
 // one is being made waits in a queue until it is done, so it lands on the
 // sample MAME lands it on (MAME brings the stream up to a write's time
@@ -91,7 +100,14 @@ module YM2151 #(
   output            [23:0] io_tmr_a_cnt,  //   on the io_tmr_a_cnt-th cen_t from now (this clock's the first)
   output                   io_tmr_b_arm,  // timer B the same
   output            [23:0] io_tmr_b_cnt,
-  output reg               io_overrun   // a sample due before the last was done, or the queue full
+  output reg               io_overrun,  // a sample due before the last was done, or the queue full
+  // a save state's port (above)
+  output                   io_ss_quiet,
+  input                    io_ss_own,
+  input             [8:0]  io_ss_addr,
+  input                    io_ss_we,
+  input            [15:0]  io_ss_d,
+  output reg       [15:0]  io_ss_q
 );
   localparam integer TK = 64 * TSCALE;  // cen_t pulses in a sample
 
@@ -140,6 +156,22 @@ module YM2151 #(
   reg        due;
   reg  [3:0] total;                     // samples begun, mod 16
 
+  // ------------------------------------------------- a save state's words
+  // the write a clock after the strobe, when the arrays' registered reads
+  // are those of its address
+  reg        ssW;
+  reg  [8:0] ssA;
+  reg [15:0] ssD;
+  always @(posedge clock) begin
+    ssW <= io_ss_own & io_ss_we;
+    ssA <= io_ss_addr;
+    ssD <= io_ss_d;
+  end
+  wire       ssOpW   = ssW && !ssA[8];                 // an operator's words
+  wire       ssChW   = ssW && ssA[8:6] == 3'b100;      // a channel's
+  wire       ssChipW = ssW && ssA[8:5] == 4'b1010;     // the chip's, 0x140
+  wire [2:0] ssK     = ssA[2:0];
+
   // ------------------------------------------------------- the write queue
   reg [15:0] q [0:3];
   reg  [1:0] qWr, qRd;
@@ -160,6 +192,7 @@ module YM2151 #(
       if (push) qWr <= qWr + 2'd1;
       if (apply) qRd <= qRd + 2'd1;
       qCnt <= qCnt + {2'd0, push} - {2'd0, apply};
+      if (ssChipW && ssA[4:0] == 5'd5) begin qWr <= ssD[13:12]; qRd <= ssD[13:12]; end
     end
   end
 
@@ -220,6 +253,21 @@ module YM2151 #(
           cntA <= perA * TK;
         end else if (!io_din[0]) runA <= 1'b0;
       end
+
+      if (ssChipW)
+        case (ssA[4:0])
+          5'd1:  rTaHi <= ssD[7:0];
+          5'd2:  begin rTb <= ssD[15:8]; rMode <= ssD[7:0]; end
+          5'd5:  begin
+                   rTaLo <= ssD[15:14]; runA <= ssD[9]; runB <= ssD[8];
+                   flagA <= ssD[7]; flagB <= ssD[6]; csmPend <= ssD[5];
+                 end
+          5'd10: cntA[23:8] <= ssD;
+          5'd11: begin cntA[7:0] <= ssD[15:8]; cntB[23:16] <= ssD[7:0]; end
+          5'd12: cntB[15:0] <= ssD;
+          5'd13: busyCnt <= ssD;
+          default: ;
+        endcase
     end
   end
 
@@ -1652,21 +1700,37 @@ module YM2151 #(
   reg  [4:0] ostWa;
   reg [32:0] ostWd;
 
+  // (a save state's at its slot while it owns the chip)
+  wire       own     = io_ss_own;
+  wire [4:0] rdSlot  = own ? io_ss_addr[7:3] : slot;
+  wire [4:0] wSlot   = own ? ssA[7:3] : opWa;
+  wire       weDtMul = own ? ssOpW && ssK == 3'd0 : opWe && (opWf == 3'd0 || opWf == 3'd2);
+  wire       weTl    = own ? ssOpW && ssK == 3'd0 : opWe && (opWf == 3'd0 || opWf == 3'd3);
+  wire       weKsAr  = own ? ssOpW && ssK == 3'd1 : opWe && (opWf == 3'd0 || opWf == 3'd4);
+  wire       weAmD1r = own ? ssOpW && ssK == 3'd1 : opWe && (opWf == 3'd0 || opWf == 3'd5);
+  wire       weDt2   = own ? ssOpW && ssK == 3'd2 : opWe && (opWf == 3'd0 || opWf == 3'd6);
+  wire       weD1lRr = own ? ssOpW && ssK == 3'd2 : opWe && (opWf == 3'd0 || opWf == 3'd7);
+  wire       weOst   = own ? ssOpW && (ssK == 3'd3 || ssK == 3'd4 || ssK == 3'd5) : ostWe;
+  wire [4:0] waOst   = own ? ssA[7:3] : ostWa;
+  wire [32:0] wdOst  = !own ? ostWd :
+                       ssK == 3'd3 ? {ssD[12:0], qOst[19:0]} :
+                       ssK == 3'd4 ? {qOst[32:20], ssD[3:0], qOst[15:0]} :
+                                     {qOst[32:16], ssD};
   always @(posedge clock) begin
-    if (opWe && (opWf == 3'd0 || opWf == 3'd2)) rDtMul [opWa] <= opWd[6:0];
-    if (opWe && (opWf == 3'd0 || opWf == 3'd3)) rTl    [opWa] <= opWd[6:0];
-    if (opWe && (opWf == 3'd0 || opWf == 3'd4)) rKsAr  [opWa] <= opWd;
-    if (opWe && (opWf == 3'd0 || opWf == 3'd5)) rAmD1r [opWa] <= opWd;
-    if (opWe && (opWf == 3'd0 || opWf == 3'd6)) rDt2D2r[opWa] <= opWd;
-    if (opWe && (opWf == 3'd0 || opWf == 3'd7)) rD1lRr [opWa] <= opWd;
-    qDtMul  <= rDtMul [slot];
-    qTl     <= rTl    [slot];
-    qKsAr   <= rKsAr  [slot];
-    qAmD1r  <= rAmD1r [slot];
-    qDt2D2r <= rDt2D2r[slot];
-    qD1lRr  <= rD1lRr [slot];
-    if (ostWe) ost[ostWa] <= ostWd;
-    qOst <= ost[slot];
+    if (weDtMul) rDtMul [wSlot] <= own ? ssD[14:8] : opWd[6:0];
+    if (weTl)    rTl    [wSlot] <= own ? ssD[6:0]  : opWd[6:0];
+    if (weKsAr)  rKsAr  [wSlot] <= own ? ssD[15:8] : opWd;
+    if (weAmD1r) rAmD1r [wSlot] <= own ? ssD[7:0]  : opWd;
+    if (weDt2)   rDt2D2r[wSlot] <= own ? ssD[15:8] : opWd;
+    if (weD1lRr) rD1lRr [wSlot] <= own ? ssD[7:0]  : opWd;
+    qDtMul  <= rDtMul [rdSlot];
+    qTl     <= rTl    [rdSlot];
+    qKsAr   <= rKsAr  [rdSlot];
+    qAmD1r  <= rAmD1r [rdSlot];
+    qDt2D2r <= rDt2D2r[rdSlot];
+    qD1lRr  <= rD1lRr [rdSlot];
+    if (weOst) ost[waOst] <= wdOst;
+    qOst <= ost[rdSlot];
   end
 
   // ------------------------------------------------------ engine registers
@@ -1740,9 +1804,9 @@ module YM2151 #(
   CaveVoiceRam #(.WIDTH (28), .INIT ({8'hc0, 20'd0})) chRam (
     .clock (clock),
     .reset (reset),
-    .addr  (st == S_INIT ? initSlot[2:0] : apply ? wa[2:0] : c),
-    .we    (st == S_INIT || (apply && wa[7:5] == 3'b001)),
-    .wd    (chD),
+    .addr  (own ? io_ss_addr[5:3] : st == S_INIT ? initSlot[2:0] : apply ? wa[2:0] : c),
+    .we    (own ? ssChW && ssK[2:1] == 2'd0 : st == S_INIT || (apply && wa[7:5] == 3'b001)),
+    .wd    (!own ? chD : ssK[0] ? {chQ[27:16], ssD} : {ssD[11:0], chQ[15:0]}),
     .rd    (chQ)
   );
   wire [41:0] fbQ;
@@ -1753,9 +1817,13 @@ module YM2151 #(
   CaveVoiceRam #(.WIDTH (42)) fbRam (
     .clock (clock),
     .reset (reset),
-    .addr  (st == S_INIT ? initSlot[2:0] : c),
-    .we    (st == S_INIT || (st == S_C0 && i == 2'd0) || (st == S_O2 && i == 2'd0 && active[c])),
-    .wd    (st == S_INIT ? 42'd0 : st == S_C0 ? {fb1, fbin, fbin} : {fb0, fb1, oVal}),
+    .addr  (own ? io_ss_addr[5:3] : st == S_INIT ? initSlot[2:0] : c),
+    .we    (own ? ssChW && (ssK == 3'd2 || ssK == 3'd3 || ssK == 3'd4) :
+            st == S_INIT || (st == S_C0 && i == 2'd0) || (st == S_O2 && i == 2'd0 && active[c])),
+    .wd    (own ? (ssK == 3'd2 ? {ssD[13:0], fbQ[27:0]} :
+                   ssK == 3'd3 ? {fbQ[41:28], ssD[13:0], fbQ[13:0]} :
+                                 {fbQ[41:14], ssD[13:0]}) :
+            st == S_INIT ? 42'd0 : st == S_C0 ? {fb1, fbin, fbin} : {fb0, fb1, oVal}),
     .rd    (fbQ)
   );
 
@@ -2124,6 +2192,85 @@ module YM2151 #(
         if (due) io_overrun <= 1'b1;
         due <= 1'b1;
       end
+
+      if (ssChipW)
+        case (ssA[4:0])
+          5'd0:  begin addr <= ssD[15:8]; rTest <= ssD[7:0]; end
+          5'd1:  rNoise <= ssD[15:8];
+          5'd3:  begin rLfrq <= ssD[15:8]; rCtw <= ssD[7:0]; end
+          5'd4:  begin rAmd <= ssD[14:8]; rPmd <= ssD[6:0]; end
+          5'd5:  begin due <= ssD[11]; modified <= ssD[10]; total <= ssD[4:1]; nstate <= ssD[0]; end
+          5'd6:  liveN[31:16] <= ssD;
+          5'd7:  liveN[15:0]  <= ssD;
+          5'd8:  liveC[31:16] <= ssD;
+          5'd9:  liveC[15:0]  <= ssD;
+          5'd14: lfsr[24:16] <= ssD[8:0];
+          5'd15: lfsr[15:0]  <= ssD;
+          5'd16: begin ncnt <= ssD[15:8]; active <= ssD[7:0]; end
+          5'd17: lfoCnt[29:16] <= ssD[13:0];
+          5'd18: lfoCnt[15:0]  <= ssD;
+          5'd19: begin lfoPrev <= ssD[15:8]; rdPrev <= ssD[7:0]; end
+          5'd20: begin wrPrev <= ssD[15:8]; t0 <= ssD[7:0]; end
+          5'd21: ech <= ssD[13:0];
+          5'd22: begin pc <= ssD[15:10]; ecl <= ssD[9:8]; end
+          5'd23: pcnt <= ssD[12:0];
+          default: ;
+        endcase
     end
+  end
+
+  // -------------------------------------------- a save state's words, read
+  // (not on the clock a sample falls due: the freeze comes a clock after,
+  // and the engine would begin it while the board stands)
+  assign io_ss_quiet = st == S_IDLE && !due && qCnt == 3'd0 && !csmPend && !(cen && pc == 6'd0);
+  always @* begin
+    io_ss_q = 16'h0000;
+    if (!io_ss_addr[8])
+      case (io_ss_addr[2:0])
+        3'd0: io_ss_q = {1'b0, qDtMul, 1'b0, qTl};
+        3'd1: io_ss_q = {qKsAr, qAmD1r};
+        3'd2: io_ss_q = {qDt2D2r, qD1lRr};
+        3'd3: io_ss_q = {3'd0, qOst[32:20]};
+        3'd4: io_ss_q = {12'd0, qOst[19:16]};
+        3'd5: io_ss_q = qOst[15:0];
+        default: ;
+      endcase
+    else if (io_ss_addr[8:6] == 3'b100)
+      case (io_ss_addr[2:0])
+        3'd0: io_ss_q = {4'd0, chQ[27:16]};
+        3'd1: io_ss_q = chQ[15:0];
+        3'd2: io_ss_q = {2'd0, fbQ[41:28]};
+        3'd3: io_ss_q = {2'd0, fbQ[27:14]};
+        3'd4: io_ss_q = {2'd0, fbQ[13:0]};
+        default: ;
+      endcase
+    else if (io_ss_addr[8:5] == 4'b1010)
+      case (io_ss_addr[4:0])
+        5'd0:  io_ss_q = {addr, rTest};
+        5'd1:  io_ss_q = {rNoise, rTaHi};
+        5'd2:  io_ss_q = {rTb, rMode};
+        5'd3:  io_ss_q = {rLfrq, rCtw};
+        5'd4:  io_ss_q = {1'b0, rAmd, 1'b0, rPmd};
+        5'd5:  io_ss_q = {rTaLo, qWr, due, modified, runA, runB, flagA, flagB, csmPend, total, nstate};
+        5'd6:  io_ss_q = liveN[31:16];
+        5'd7:  io_ss_q = liveN[15:0];
+        5'd8:  io_ss_q = liveC[31:16];
+        5'd9:  io_ss_q = liveC[15:0];
+        5'd10: io_ss_q = cntA[23:8];
+        5'd11: io_ss_q = {cntA[7:0], cntB[23:16]};
+        5'd12: io_ss_q = cntB[15:0];
+        5'd13: io_ss_q = busyCnt;
+        5'd14: io_ss_q = {7'd0, lfsr[24:16]};
+        5'd15: io_ss_q = lfsr[15:0];
+        5'd16: io_ss_q = {ncnt, active};
+        5'd17: io_ss_q = {2'd0, lfoCnt[29:16]};
+        5'd18: io_ss_q = lfoCnt[15:0];
+        5'd19: io_ss_q = {lfoPrev, rdPrev};
+        5'd20: io_ss_q = {wrPrev, t0};
+        5'd21: io_ss_q = {2'd0, ech};
+        5'd22: io_ss_q = {pc, ecl, 8'd0};
+        5'd23: io_ss_q = {3'd0, pcnt};
+        default: ;
+      endcase
   end
 endmodule

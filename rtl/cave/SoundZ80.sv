@@ -58,6 +58,29 @@
 // the Z80 waits for first. One read at a time, its address held until its
 // byte is back (CaveSoundRomReadFreezer answers only the address it is
 // shown).
+//
+// Save states (rtl/top/cave68000_state.sv). With io_ss_park up, io_ss_quiet
+// says the clock has come where all of it can stop at once: the Z80 at an
+// instruction boundary – the opcode fetch's T2, nothing being acknowledged
+// and no prefix fetched (tv80_core's ss_boundary) – with no T-state due on
+// this clock, the YM2151 and the OKIs between samples, and no command on its
+// way. The Z80 is never stopped out of its own time: one that stood while
+// the chips finished would make its next port accesses late. Under the freeze
+// (io_pause, and io_ss_hold for the output strobe) the board owns the state
+// (io_ss_own), a 16-bit word at a time at io_ss_addr, the state file's word
+// address:
+//   0200-03ff  the OKIs (SoundOki's port)    0400-05ff  the YM2151's
+//   0600-060f  the Z80's registers (tv80_core's port; 3, the PC, and 4, the
+//              interrupt word, are kept here and put back with it)
+//   0610-061c  this board's words (the list at ssQ)
+//   0620-063f  the reply FIFO, a byte a word
+//   2000-2fff  the 8 KB of RAM, two bytes a word, the even one high
+// io_ss_zgo then puts the Z80 back at its boundary, the same way after a
+// save (io_ss_zsave: from where it stands) and a load (from its reset): its
+// interrupts held off, it is run on a JP to its PC fed on its data bus, its
+// clock every clock, until it stands at that PC's opcode fetch again; then
+// its interrupt word is put back, and io_ss_zdone. So the run that saved and
+// the run that loaded go on from the same core.
 
 `default_nettype none
 
@@ -69,7 +92,7 @@ module SoundZ80 #(
   input  wire        clock,             // clk_cpu, 32 MHz
   input  wire        reset,
   input  wire        io_pause,          // the board paused: everything stands still
-  input  wire        io_flush,          // a save state's settle point: the line cache emptied (when no fill runs)
+  input  wire        io_flush,          // a save state's settle point: the line cache emptied (once no fill runs)
 
   // the ROM's first 16 KB, as the image is loaded
   input  wire        io_load_clock,
@@ -113,7 +136,20 @@ module SoundZ80 #(
   output wire        dbg_oki_sv1,
   output wire signed [19:0] dbg_oki_s0,
   output wire signed [19:0] dbg_oki_s1,
-  output wire        dbg_hold           // the Z80 standing for the banked ROM
+  output wire        dbg_hold,          // the Z80 standing for the banked ROM
+
+  // save states (above)
+  input  wire        io_ss_hold,
+  input  wire        io_ss_park,
+  output wire        io_ss_quiet,
+  input  wire        io_ss_own,
+  input  wire [13:0] io_ss_addr,
+  input  wire        io_ss_we,
+  input  wire [15:0] io_ss_d,
+  output reg  [15:0] io_ss_q,
+  input  wire        io_ss_zgo,
+  input  wire        io_ss_zsave,
+  output reg         io_ss_zdone
 );
 
   // ------------------------------------------------------------- the clocks
@@ -139,7 +175,9 @@ module SoundZ80 #(
     if (sreset) begin
       cnt <= 3'd0;
       stime <= 40'd0;
-    end else if (!io_pause) begin
+    end else if (ssCntW)
+      cnt <= io_ss_d[7:5];
+    else if (!io_pause) begin
       cnt <= cnt + 3'd1;
       stime <= stime + 40'd1;
     end
@@ -148,9 +186,12 @@ module SoundZ80 #(
   // 3; a T-state is due when lag reaches 3.
   reg  [7:0] lag;
   wire       hold;
+  wire       zBoundary;
   wire       cenZ = !io_pause && !hold && lag >= 8'd3;
+  wire       ssLagW, ssCntW;
   always @(posedge clock)
     if (sreset)         lag <= LAG0[7:0];
+    else if (ssLagW)    lag <= io_ss_d[15:8];
     else if (!io_pause) lag <= lag + 8'd1 - (cenZ ? 8'd4 : 8'd0);
 
   // ---------------------------------------------------------------- the Z80
@@ -163,11 +204,22 @@ module SoundZ80 #(
   reg         nmiPending;
   wire        ymIrq;
   wire        intAhead;
+  // a save state's: the core run on fed code (zFeed), its port
+  reg         zFeed;
+  reg  [2:0]  zSt;
+  reg  [15:0] zPc, zMisc;
+  reg  [1:0]  zPh;                      // the JP's cycles seen: 1 its M2, 2 its M3, 3 the M1 after
+  wire        zFeedCe;
+  wire        cenT = cenZ | zFeedCe;
+  wire        zOwn;
+  wire        zWe;
+  wire [3:0]  zA;
+  wire [15:0] zD, zQ;
 
   tv80_core #(.Mode (0), .IOWait (1)) z80 (
     .reset_n    (!sreset),
     .clk        (clock),
-    .cen        (cenZ),
+    .cen        (cenT),
     .wait_n     (1'b1),
     .int_n      (!intAhead),
     .nmi_n      (!nmiPending),
@@ -187,7 +239,14 @@ module SoundZ80 #(
     .ts         (ts),
     .intcycle_n (intcycle_n),
     .IntE       (),
-    .stop       ()
+    .stop       (),
+    .ss_q       (zQ),
+    .ss_boundary (zBoundary),
+    .ss_own     (zOwn),
+    .ss_noint   (zFeed),
+    .ss_we      (zWe),
+    .ss_a       (zA),
+    .ss_d       (zD)
   );
 
   // What the M-cycle is (tv80s's decode): an opcode fetch (or the interrupt
@@ -235,13 +294,22 @@ module SoundZ80 #(
   always @(posedge clock)
     fixedQ <= fixedRom[A[13:1]];
 
-  // the 8 KB of RAM
-  reg  [7:0]  ram [0:8191];
-  reg  [7:0]  ramQ;
+  // the 8 KB of RAM, its even and odd bytes apart (a save state's word is
+  // one of each)
+  reg  [7:0]  ramE [0:4095];
+  reg  [7:0]  ramO [0:4095];
+  reg  [7:0]  ramEQ, ramOQ;
+  wire        own;                      // the save state's, not feeding
+  wire        ssRam = io_ss_addr[13:12] == 2'b10;
+  wire [11:0] ramA  = own ? io_ss_addr[11:0] : A[12:1];
+  wire        ramWr = memWr && A[15:14] == 2'b11;
   always @(posedge clock) begin
-    if (memWr && A[15:14] == 2'b11)
-      ram[A[12:0]] <= dout;
-    ramQ <= ram[A[12:0]];
+    if (own ? io_ss_we && ssRam : ramWr && !A[0])
+      ramE[ramA] <= own ? io_ss_d[15:8] : dout;
+    if (own ? io_ss_we && ssRam : ramWr && A[0])
+      ramO[ramA] <= own ? io_ss_d[7:0] : dout;
+    ramEQ <= ramE[ramA];
+    ramOQ <= ramO[ramA];
   end
 
   reg  [1:0]  regionQ;
@@ -250,6 +318,7 @@ module SoundZ80 #(
     regionQ <= A[15:14];
     byteQ <= A[0];
   end
+  wire [7:0]  ramQ = byteQ ? ramOQ : ramEQ;
 
   // ------------------------------------------------------ the banked window
   // Two ways of 2^SETS_LOG2 lines of 8 bytes; a line is the ROM's byte
@@ -295,7 +364,7 @@ module SoundZ80 #(
   end
 
   // the Z80 in T2 of a read of the window whose byte is not out of the cache
-  wire windowRd = memRd && inWindow;
+  wire windowRd = memRd && inWindow && !zFeed;
   assign hold = windowRd && !(hitQ && zHit);
   assign dbg_hold = hold;
 
@@ -334,6 +403,11 @@ module SoundZ80 #(
   end
 
   // ------------------------------------------------------------ the cache
+  // (a flush asked while a line fills waits for it)
+  reg  flushPend;
+  always @(posedge clock)
+    if (sreset || !filling) flushPend <= 1'b0;
+    else if (io_flush)      flushPend <= 1'b1;
   always @(posedge clock) begin
     if (sreset) begin
       filling <= 1'b0;
@@ -343,7 +417,7 @@ module SoundZ80 #(
       initDone <= 1'b0;
       initSet <= {SETS_LOG2{1'b0}};
       lru <= {SETS{1'b0}};
-    end else if (io_flush && !filling) begin
+    end else if ((io_flush || flushPend) && !filling) begin
       // swept again from set 0, as after reset
       pfValid <= 1'b0;
       initDone <= 1'b0;
@@ -450,9 +524,18 @@ module SoundZ80 #(
   wire        pushOk = push && (empty || wptr != rptr);
   wire        pop = io_reply_rd && !empty;
   wire [4:0]  rptrNext = rptr + {4'd0, pop};
+  // (a save state's at its byte)
+  wire        ssFifo  = io_ss_addr[13:5] == 9'h031;
+  wire        ssFifoW = own && io_ss_we && ssFifo;
+  wire [4:0]  fifoRa  = own ? io_ss_addr[4:0] : rptr;
+  wire [7:0]  fifoQ   = fifo[fifoRa];
 
-  assign io_reply = {8'h00, fifo[rptr]};
+  assign io_reply = {8'h00, fifoQ};
   assign io_reply_empty = empty;
+  wire        ssWordW = own && io_ss_we && io_ss_addr[13:4] == 10'h061;
+  wire [3:0]  ssWord  = io_ss_addr[3:0];
+  assign ssLagW = ssWordW && ssWord == 4'd0;
+  assign ssCntW = ssWordW && ssWord == 4'd0;
 
   always @(posedge clock) begin
     if (sreset) begin
@@ -482,6 +565,15 @@ module SoundZ80 #(
       empty <= pushOk ? 1'b0 : pop ? (rptrNext == wptr) : empty;
       if (ioWr && port == 8'h00)
         bank <= dout[4:0];
+      if (ssFifoW)
+        fifo[io_ss_addr[4:0]] <= io_ss_d[7:0];
+      if (ssWordW)
+        case (ssWord)
+          4'd1: begin bank <= io_ss_d[15:11]; nmiPending <= io_ss_d[10]; empty <= io_ss_d[9]; wptr <= io_ss_d[8:4]; end
+          4'd2: rptr <= io_ss_d[15:11];
+          4'd3: latch <= io_ss_d;
+          default: ;
+        endcase
     end
   end
 
@@ -502,6 +594,8 @@ module SoundZ80 #(
   wire        [26:0] offB  = {25'd0, toCe8} + {1'b0, tmrCntB, 2'b00} - 27'd4;
   wire        soonA = tmrArmA && tmrCntA != 24'd0 && !ahead[9] && offA <= {17'd0, ahead};
   wire        soonB = tmrArmB && tmrCntB != 24'd0 && !ahead[9] && offB <= {17'd0, ahead};
+  wire        ymQuiet, okiQuiet;
+  wire [15:0] ymSsQ, okiSsQ;
   assign intAhead = ymIrq || soonA || soonB;
   YM2151 #(.TSCALE (2)) ym2151 (
     .clock      (clock),
@@ -521,7 +615,13 @@ module SoundZ80 #(
     .io_tmr_a_cnt (tmrCntA),
     .io_tmr_b_arm (tmrArmB),
     .io_tmr_b_cnt (tmrCntB),
-    .io_overrun (ymOverrun)
+    .io_overrun (ymOverrun),
+    .io_ss_quiet (ymQuiet),
+    .io_ss_own  (own),
+    .io_ss_addr (io_ss_addr[8:0]),
+    .io_ss_we   (own && io_ss_we && io_ss_addr[13:9] == 5'd2),
+    .io_ss_d    (io_ss_d),
+    .io_ss_q    (ymSsQ)
   );
 
   wire [7:0]  okiDout0, okiDout1;
@@ -559,14 +659,13 @@ module SoundZ80 #(
     .io_sample_valid_1 (okiSv1),
     .io_sample_0       (okiS0),
     .io_sample_1       (okiS1),
-    // the Z80 board's save states are not built yet
-    .io_ss_quiet       (),
-    .io_ss_hold        (1'b0),
-    .io_ss_own         (1'b0),
-    .io_ss_addr        (9'd0),
-    .io_ss_we          (1'b0),
-    .io_ss_d           (16'd0),
-    .io_ss_q           ()
+    .io_ss_quiet       (okiQuiet),
+    .io_ss_hold        (io_ss_hold),
+    .io_ss_own         (own),
+    .io_ss_addr        (io_ss_addr[8:0]),
+    .io_ss_we          (own && io_ss_we && io_ss_addr[13:9] == 5'd1),
+    .io_ss_d           (io_ss_d),
+    .io_ss_q           (okiSsQ)
   );
 
   assign dbg_ym_sample = ymSample;
@@ -594,7 +693,9 @@ module SoundZ80 #(
       ioQ <= ioIn;
 
   always @* begin
-    if (isIack)
+    if (zFeed)
+      di = mc[0] ? 8'hc3 : mc[1] ? zPc[7:0] : zPc[15:8];   // JP zPc
+    else if (isIack)
       di = 8'hff;                       // no vector on the bus
     else if (isIo)
       di = ioQ;
@@ -610,7 +711,7 @@ module SoundZ80 #(
   always @(posedge clock)
     if (sreset)
       diReg <= 8'h00;
-    else if (cenZ && inT2 && !write && !no_read)
+    else if (cenT && inT2 && !write && !no_read)
       diReg <= di;
 
   // ----------------------------------------------------------------- the mix
@@ -642,14 +743,109 @@ module SoundZ80 #(
       end
       if (okiSv0) oki0 <= okiS0;
       if (okiSv1) oki1 <= okiS1;
-      outAcc <= (outNext >= 20'd960000) ? outNext - 20'd960000 : outNext;
-      if (outNext >= 20'd960000) begin
-        io_audio <= mixClamped;
-        io_audio_valid <= 1'b1;
+      // (held under a save state's freeze, which the menu's pause is not)
+      if (!io_ss_hold) begin
+        outAcc <= (outNext >= 20'd960000) ? outNext - 20'd960000 : outNext;
+        if (outNext >= 20'd960000) begin
+          io_audio <= mixClamped;
+          io_audio_valid <= 1'b1;
+        end
       end
       if (okiOverrun || ymOverrun)
         io_overrun <= 1'b1;
+      if (ssWordW)
+        case (ssWord)
+          4'h4: ymL <= io_ss_d;
+          4'h5: ymR <= io_ss_d;
+          4'h6: oki0[19:16] <= io_ss_d[3:0];
+          4'h7: oki0[15:0]  <= io_ss_d;
+          4'h8: oki1[19:16] <= io_ss_d[3:0];
+          4'h9: oki1[15:0]  <= io_ss_d;
+          4'ha: outAcc[19:16] <= io_ss_d[3:0];
+          4'hb: outAcc[15:0]  <= io_ss_d;
+          4'hc: io_audio <= io_ss_d;
+          default: ;
+        endcase
     end
+  end
+
+  // ------------------------------------------------------ a save state's
+  // Where it stands, and what the port reads
+  assign io_ss_quiet = io_ss_park && zBoundary && !cenZ && !hold && ymQuiet && okiQuiet &&
+                       cmdLine == {SYNC{1'b0}};
+  always @* begin
+    io_ss_q = 16'h0000;
+    if (ssRam)                              io_ss_q = {ramEQ, ramOQ};
+    else if (io_ss_addr[13:9] == 5'd1)      io_ss_q = okiSsQ;
+    else if (io_ss_addr[13:9] == 5'd2)      io_ss_q = ymSsQ;
+    else if (io_ss_addr[13:4] == 10'h060)   io_ss_q = zQ;
+    else if (ssFifo)                        io_ss_q = {8'h00, fifoQ};
+    else if (io_ss_addr[13:4] == 10'h061)
+      case (ssWord)
+        4'h0: io_ss_q = {lag, cnt, 5'd0};
+        4'h1: io_ss_q = {bank, nmiPending, empty, wptr, 4'd0};
+        4'h2: io_ss_q = {rptr, 11'd0};
+        4'h3: io_ss_q = latch;
+        4'h4: io_ss_q = ymL;
+        4'h5: io_ss_q = ymR;
+        4'h6: io_ss_q = {12'd0, oki0[19:16]};
+        4'h7: io_ss_q = oki0[15:0];
+        4'h8: io_ss_q = {12'd0, oki1[19:16]};
+        4'h9: io_ss_q = oki1[15:0];
+        4'ha: io_ss_q = {12'd0, outAcc[19:16]};
+        4'hb: io_ss_q = outAcc[15:0];
+        4'hc: io_ss_q = io_audio;
+        default: ;
+      endcase
+  end
+
+  // The Z80 put back (above). Its PC and interrupt word are kept here: a
+  // load writes them here, a save takes them from where it stands. The
+  // other registers go straight to the core.
+  localparam [2:0] Z_IDLE = 3'd0, Z_TAKE = 3'd1, Z_HALT = 3'd2, Z_FEED = 3'd3,
+                   Z_BACK = 3'd4, Z_DONE = 3'd5;
+  wire        ssZ   = io_ss_addr[13:4] == 10'h060;
+  assign own     = io_ss_own && zSt == Z_IDLE;
+  assign zOwn    = own;
+  assign zFeedCe = zFeed && !(zPh == 2'd3 && zBoundary);
+  assign zA      = zSt == Z_TAKE ? (zPh[0] ? 4'd4 : 4'd3) : (zSt == Z_HALT || zSt == Z_BACK) ? 4'd4 : io_ss_addr[3:0];
+  assign zD      = zSt == Z_HALT ? (zMisc & ~16'h0004) : zSt == Z_BACK ? zMisc : io_ss_d;
+  assign zWe     = zSt == Z_HALT || zSt == Z_BACK ||
+                   (own && io_ss_we && ssZ && io_ss_addr[3:0] != 4'd3 && io_ss_addr[3:0] != 4'd4);
+  always @(posedge clock) begin
+    if (own && io_ss_we && ssZ && io_ss_addr[3:0] == 4'd3) zPc <= io_ss_d;
+    if (own && io_ss_we && ssZ && io_ss_addr[3:0] == 4'd4) zMisc <= io_ss_d;
+    if (reset) begin
+      zSt <= Z_IDLE; zFeed <= 1'b0; io_ss_zdone <= 1'b0;
+    end else
+      case (zSt)
+        Z_IDLE:
+          if (io_ss_zgo) begin
+            io_ss_zdone <= 1'b0; zPh <= 2'd0;
+            zSt <= io_ss_zsave ? Z_TAKE : Z_HALT;
+          end
+        Z_TAKE: begin
+          // where it stands: the PC, then the interrupt word
+          if (!zPh[0]) zPc <= zQ; else zMisc <= zQ;
+          zPh <= zPh + 2'd1;
+          if (zPh[0]) begin zPh <= 2'd0; zSt <= Z_HALT; end
+        end
+        Z_HALT: begin
+          // (its HALT let go while it runs the JP; interrupts held off)
+          zFeed <= 1'b1; zSt <= Z_FEED;
+        end
+        Z_FEED: begin
+          if (cenT) begin
+            if (mc[1]) zPh <= 2'd1;
+            if (mc[2]) zPh <= 2'd2;
+            if (mc[0] && zPh == 2'd2) zPh <= 2'd3;
+          end
+          if (zPh == 2'd3 && zBoundary) begin zFeed <= 1'b0; zSt <= Z_BACK; end
+        end
+        Z_BACK: zSt <= Z_DONE;
+        Z_DONE: begin io_ss_zdone <= 1'b1; zSt <= Z_IDLE; end
+        default: zSt <= Z_IDLE;
+      endcase
   end
 
   // ------------------------------------------------------------ the taps

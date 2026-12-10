@@ -415,6 +415,12 @@ module cave68000 (
   wire [3:0]  ssx_ctl_a;
   wire [63:0] ssx_ctl_d, ssx_eec_q, ssx_eec_d;
   wire        ssx_eec_we;
+  wire [17:0] ssx_sm_q;               // Air Gallet's and Sailor Moon's words
+  wire [1:0]  ssx_sm_we;
+  wire        ssZPark, ssZGo, ssZSave, ssZDone;   // the Z80 board's Z80
+`ifndef CAVE_Z80
+  assign ssZDone = 1'b0;
+`endif
 
   // --------------------------------------------------------------- Main
   Main main (
@@ -601,6 +607,8 @@ module cave68000 (
     .io_ssx_ctl_a      (ssx_ctl_a),      .io_ssx_ctl_d     (ssx_ctl_d),
     .io_ssx_eec_q      (ssx_eec_q),      .io_ssx_eec_we    (ssx_eec_we),
     .io_ssx_eec_d      (ssx_eec_d),
+    .io_ssx_sm_q       (ssx_sm_q),       .io_ssx_sm_we     (ssx_sm_we),
+    .io_ssx_sm_d       (ssx_regs_d),     .io_ss_sysrst     (ss_sysrst),
     .io_ss_capture_request                  (1'b0),
     .io_ss_restore_enable                   (1'b0),
     .io_ss_restore_start                    (1'b0),
@@ -694,13 +702,12 @@ module cave68000 (
   );
 
   // -------------------------------------------------------------- Sound
-  // a save state's port into the chips (the Z80 board's is not built yet)
+  // a save state's port into the sound (the state file's word address; the
+  // YMZ280B and DonPachi's OKIs take its bits 8-0)
   wire        ssSndQuiet, ssSndOwn, ssSndWe;
-  wire [8:0]  ssSndAddr;
+  wire [13:0] ssSndAddr;
   wire [15:0] ssSndD, ssSndQ;
 `ifdef CAVE_Z80
-  assign ssSndQuiet = 1'b1;
-  assign ssSndQ = 16'h0000;
   // The Z80 sound board. Its ROM's first 16 KB are kept on chip, taken from
   // the loader's stream at the region's words (sound_0_rom_offset, the Z80's
   // 512 KB; the OKIs' regions follow it, so one port base serves all three).
@@ -733,7 +740,18 @@ module cave68000 (
     .dbg_acc_addr   (), .dbg_acc_data (), .dbg_acc_late (),
     .dbg_ym_sample  (), .dbg_ym_left (), .dbg_ym_right (),
     .dbg_oki_sv0    (), .dbg_oki_sv1 (), .dbg_oki_s0 (), .dbg_oki_s1 (),
-    .dbg_hold       ()
+    .dbg_hold       (),
+    .io_ss_hold     (ss_freeze),
+    .io_ss_park     (ssZPark),
+    .io_ss_quiet    (ssSndQuiet),
+    .io_ss_own      (ssSndOwn),
+    .io_ss_addr     (ssSndAddr),
+    .io_ss_we       (ssSndWe),
+    .io_ss_d        (ssSndD),
+    .io_ss_q        (ssSndQ),
+    .io_ss_zgo      (ssZGo),
+    .io_ss_zsave    (ssZSave),
+    .io_ss_zdone    (ssZDone)
   );
   assign _main_io_soundCtrl_oki_0_dout = 16'h0000;
   assign _main_io_soundCtrl_oki_1_dout = 16'h0000;
@@ -769,7 +787,7 @@ module cave68000 (
     .io_ss_quiet           (ssSndQuiet),
     .io_ss_hold            (ss_freeze),
     .io_ss_own             (ssSndOwn),
-    .io_ss_addr            (ssSndAddr),
+    .io_ss_addr            (ssSndAddr[8:0]),
     .io_ss_we              (ssSndWe),
     .io_ss_d               (ssSndD),
     .io_ss_q               (ssSndQ)
@@ -802,7 +820,7 @@ module cave68000 (
     .io_overrun            (snd_overrun),
     .io_ss_quiet           (ssSndQuiet),
     .io_ss_own             (ssSndOwn),
-    .io_ss_addr            (ssSndAddr),
+    .io_ss_addr            (ssSndAddr[8:0]),
     .io_ss_we              (ssSndWe),
     .io_ss_d               (ssSndD),
     .io_ss_q               (ssSndQ)
@@ -1322,6 +1340,12 @@ module cave68000 (
     .snd_we        (ssSndWe),
     .snd_d         (ssSndD),
     .snd_q         (ssSndQ),
+    .ss_parkz      (ssZPark),
+    .z_go          (ssZGo),
+    .z_save        (ssZSave),
+    .z_done        (ssZDone),
+    .sm_q          (ssx_sm_q),
+    .sm_we         (ssx_sm_we),
     .dbg_nodtack   (ss_nodtack)
   );
 

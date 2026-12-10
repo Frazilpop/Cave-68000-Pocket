@@ -4,7 +4,7 @@
 // (tools/mame_cave_z80.lua's), its Z80's accesses held to MAME's.
 //
 //   tb_z80 <log> <set.rom> [--seconds S] [--lat N] [--mem] [--out PREFIX]
-//          [--log FILE] [--quiet]
+//          [--log FILE] [--quiet] [--ss-cmd N D[,D...]]
 //
 // The 68000's sound commands (C W b8006e) are written to the latch on the
 // clock of their time, llround(t * 32 MHz); its reads of the reply FIFO
@@ -27,7 +27,20 @@
 // and right at 62,500 Hz), PREFIX.0 and PREFIX.1 (each OKI's, int32 as
 // oki_model.py's --out) and PREFIX_mix.raw (the board's output, int16 at
 // 88,200 Hz).
+//
+// --ss-cmd N D,... puts the sound board through a save state and a load, as
+// cave68000_state does it, D clocks after every Nth command from the 68000
+// (the Ds taken in turn): the Z80 parked at its next boundary (io_ss_park),
+// at the quiet point the board frozen and every word of the save state's
+// sound region (0200-2fff) read out, the Z80 put back as a save does; then
+// the board reset, the words written back, the Z80 put back as a load does,
+// the line cache emptied, and the board let go. The bench's own clock stands
+// still meanwhile, so the rest of the log must still be equal access for
+// access and on its clock. The saves are counted by what they caught: the
+// Z80 in an interrupt (IFF1 clear), a command waiting (its NMI pending), a
+// reply in the FIFO.
 #include "VSoundZ80.h"
+#include "VSoundZ80___024root.h"
 #include "verilated.h"
 
 #include <algorithm>
@@ -58,6 +71,8 @@ int main(int argc, char **argv) {
   int showOff = 0;          // print this many accesses off base
   bool mem = false, quiet = false;
   const char *out = nullptr, *logOut = nullptr;
+  int ssEvery = 0;
+  std::vector<long long> ssDelays;
   for (int i = 3; i < argc; i++) {
     if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atof(argv[++i]);
     else if (!strcmp(argv[i], "--lat") && i + 1 < argc) lat = atoi(argv[++i]);
@@ -67,6 +82,10 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--quiet")) quiet = true;
     else if (!strcmp(argv[i], "--base") && i + 1 < argc) base = atoll(argv[++i]);
     else if (!strcmp(argv[i], "--show-off") && i + 1 < argc) showOff = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--ss-cmd") && i + 2 < argc) {
+      ssEvery = atoi(argv[++i]);
+      for (char *t = strtok(argv[++i], ","); t; t = strtok(nullptr, ",")) ssDelays.push_back(atoll(t));
+    }
   }
 
   // ---------------------------------------------------------------- the log
@@ -127,6 +146,8 @@ int main(int argc, char **argv) {
   top->io_reply_rd = 0;
   top->io_rom_wait_n = 1;
   top->io_rom_valid = 0;
+  top->io_ss_hold = 0; top->io_ss_park = 0; top->io_ss_own = 0; top->io_ss_we = 0;
+  top->io_ss_zgo = 0; top->io_ss_zsave = 0; top->io_ss_addr = 0; top->io_ss_d = 0;
   top->io_load_wr = 1;
   for (int w = 0; w < 8192; w++) {
     top->io_load_addr = w;
@@ -150,6 +171,85 @@ int main(int argc, char **argv) {
   // the port
   bool busy = false, portErr = false; long long readyAt = 0; uint32_t portAddr = 0;
   std::vector<Acc> recent;
+  long long now = 0;   // every clock, the save state's too (the port's time)
+  auto portBefore = [&]() {
+    top->io_rom_valid = 0;
+    if (busy && now >= readyAt) {
+      top->io_rom_valid = 1;
+      top->io_rom_dout = rom[Z80_REGION + portAddr];
+      busy = false;
+    }
+    top->io_rom_wait_n = !busy;
+    top->clock = 0; top->eval();
+    // the board's freezer answers only the address it is shown
+    if (busy && top->io_rom_addr != portAddr && !portErr) {
+      portErr = true;
+      printf("port: address %06x shown while %06x is outstanding, at %.9f s\n", (unsigned)top->io_rom_addr,
+             portAddr, now / CLOCK);
+    }
+    if (top->io_rom_rd && !busy) {
+      busy = true;
+      readyAt = now + lat;
+      portAddr = top->io_rom_addr;
+      if (Z80_REGION + portAddr >= rom.size()) portAddr = 0;
+    }
+  };
+
+  // ---- the save state (--ss-cmd)
+  long long ssCmds = 0, ssAt = -1, ssAsked = 0;
+  size_t ssNext = 0;
+  int ssPhase = 0;          // 0 none, 1 parking, 2 quiet seen: freeze after this clock
+  long ssDone = 0, ssInt = 0, ssNmi = 0, ssReply = 0, ssLatchNew = 0, ssFail = 0;
+  long long ssParkMax = 0;
+  std::vector<uint16_t> ssWords(0x3000);
+  auto ssTick = [&]() {     // a clock with the board frozen
+    portBefore();
+    top->clock = 1; top->eval();
+    top->io_ss_we = 0; top->io_ss_zgo = 0; top->io_flush = 0;
+    now++;
+  };
+  auto ssWaitDone = [&](const char *what) {
+    for (int k = 0; k < 4000; k++) { ssTick(); if (top->io_ss_zdone) return true; }
+    printf("save state: the Z80 not put back (%s) at %.9f s\n", what, now / CLOCK);
+    ssFail++;
+    return false;
+  };
+  auto ssCycle = [&]() {
+    top->io_ss_park = 0; top->io_pause = 1; top->io_ss_hold = 1; top->io_ss_own = 1;
+    ssTick();
+    for (int a = 0x200; a < 0x3000; a++) {
+      if (a >= 0x640 && a < 0x2000) { ssWords[a] = 0; continue; }
+      top->io_ss_addr = a;
+      for (int k = 0; k < 6; k++) ssTick();
+      top->clock = 0; top->eval();
+      ssWords[a] = top->io_ss_q;
+    }
+    uint16_t misc = ssWords[0x604], w1 = ssWords[0x611];
+    if (!(misc & 0x40)) ssInt++;
+    if (w1 & 0x400) ssNmi++;
+    if (!(w1 & 0x200)) ssReply++;
+    top->io_ss_zgo = 1; top->io_ss_zsave = 1;
+    if (!ssWaitDone("save")) return;
+    uint64_t st = top->rootp->SoundZ80__DOT__stime;
+    // a load: the board reset under the freeze, the words written back
+    top->reset = 1;
+    for (int k = 0; k < 128; k++) ssTick();
+    top->reset = 0;
+    for (int k = 0; k < 64; k++) ssTick();
+    for (int a = 0x200; a < 0x3000; a++) {
+      if (a >= 0x640 && a < 0x2000) continue;
+      top->io_ss_addr = a; top->io_ss_d = ssWords[a]; top->io_ss_we = 1;
+      ssTick();
+      for (int k = 0; k < 3; k++) ssTick();
+    }
+    top->io_ss_zgo = 1; top->io_ss_zsave = 0;
+    if (!ssWaitDone("load")) return;
+    top->io_flush = 1;
+    for (int k = 0; k < 64; k++) ssTick();
+    top->rootp->SoundZ80__DOT__stime = st;      // the bench's clock, not the board's state
+    top->io_ss_own = 0; top->io_ss_hold = 0; top->io_pause = 0;
+    ssDone++;
+  };
 
   for (long long n = 0; n < endCyc; n++) {
     top->io_cmd_wr = 0;
@@ -159,6 +259,9 @@ int main(int argc, char **argv) {
       if (!c.rd) {
         top->io_cmd_wr = 1;
         top->io_cmd_data = c.data;
+        if (ssEvery && ++ssCmds % ssEvery == 0 && ssAt < 0 && ssPhase == 0) {
+          ssAt = n + ssDelays[ssNext]; ssNext = (ssNext + 1) % ssDelays.size();
+        }
       } else {
         replyReads++;
         top->clock = 0; top->eval();
@@ -171,29 +274,13 @@ int main(int argc, char **argv) {
         }
       }
     }
+    // the save state: the park asked for D clocks after the command
+    if (ssAt >= 0 && n >= ssAt) { ssAt = -1; ssPhase = 1; ssAsked = n; top->io_ss_park = 1; }
     // the port: one read at a time, lat clocks
-    top->io_rom_valid = 0;
-    if (busy && n >= readyAt) {
-      top->io_rom_valid = 1;
-      top->io_rom_dout = rom[Z80_REGION + portAddr];
-      busy = false;
-    }
-    top->io_rom_wait_n = !busy;
-    top->clock = 0; top->eval();
-    // the board's freezer answers only the address it is shown
-    if (busy && top->io_rom_addr != portAddr && !portErr) {
-      portErr = true;
-      printf("port: address %06x shown while %06x is outstanding, at %.9f s\n", (unsigned)top->io_rom_addr,
-             portAddr, n / CLOCK);
-    }
-    if (top->io_rom_rd && !busy) {
-      busy = true;
-      readyAt = n + lat;
-      portAddr = top->io_rom_addr;
-      if (Z80_REGION + portAddr >= rom.size()) portAddr = 0;
-    }
+    portBefore();
     if (top->dbg_hold) holdClocks++;
     top->clock = 1; top->eval();
+    now++;
 
     if (top->dbg_acc) {
       accesses++;
@@ -250,6 +337,14 @@ int main(int argc, char **argv) {
     if (top->dbg_oki_sv1) oki1Out.push_back((int32_t)(top->dbg_oki_s1 << 12) >> 12);
     if (top->io_audio_valid) mixOut.push_back((int16_t)top->io_audio);
     if (top->io_overrun && !quiet) printf("overrun at %.9f s\n", n / CLOCK);
+    if (ssPhase == 2) { ssPhase = 0; ssCycle(); }
+    else if (ssPhase == 1) {
+      if (top->io_ss_quiet) { ssPhase = 2; if (n - ssAsked > ssParkMax) ssParkMax = n - ssAsked; }
+      else if (n - ssAsked > 2000000) {
+        printf("save state: no quiet point in 2,000,000 clocks from %.9f s\n", ssAsked / CLOCK);
+        ssFail++; ssPhase = 0; top->io_ss_park = 0;
+      }
+    }
   }
 
   size_t toMatch = want.size();
@@ -264,6 +359,10 @@ int main(int argc, char **argv) {
          " %lld to a port while behind\n", holdClocks, maxLate, accesses, lateIo);
   printf("  reply reads: %ld, %ld taken, %ld not what MAME's 68000 read\n", replyReads, replyTaken, replyBad);
   printf("  samples: YM2151 %zu, OKI %zu / %zu, out %zu\n", ymOut.size() / 2, oki0Out.size(), oki1Out.size(), mixOut.size());
+  if (ssEvery)
+    printf("  save states: %ld saved and loaded, %ld failed; caught the Z80 in an interrupt %ld, a command"
+           " waiting %ld, a reply in the FIFO %ld; the quiet point at most %lld clocks after the park\n",
+           ssDone, ssFail, ssInt, ssNmi, ssReply, ssParkMax);
   if (flog) fclose(flog);
   if (out) {
     std::string p(out);
@@ -274,5 +373,5 @@ int main(int argc, char **argv) {
     if ((f = fopen((p + "_mix.raw").c_str(), "wb"))) { fwrite(mixOut.data(), 2, mixOut.size(), f); fclose(f); }
   }
   delete top;
-  return (firstBad >= 0 || wi != toMatch) ? 1 : 0;
+  return (firstBad >= 0 || wi != toMatch || ssFail) ? 1 : 0;
 }

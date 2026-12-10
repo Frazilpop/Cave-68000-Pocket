@@ -229,6 +229,13 @@ module Main(
   output [63:0]  io_ssx_eec_q,
   input          io_ssx_eec_we,
   input  [63:0]  io_ssx_eec_d,
+  // Air Gallet's and Sailor Moon's own: {the tile bank, the 2 ms IRQ, its
+  // count}, and the two words that load them; a load's reset (io_ss_sysrst)
+  // leaves the 1 ms startup reset of the 68000 done, not to come again
+  output [17:0]  io_ssx_sm_q,
+  input  [1:0]   io_ssx_sm_we,
+  input  [15:0]  io_ssx_sm_d,
+  input          io_ss_sysrst,
   input          io_ss_capture_request,
   input          io_ss_restore_enable,
   input          io_ss_restore_start,
@@ -1347,8 +1354,16 @@ module Main(
         smStallDone <= 1'b0;
       else if (smStall == 11'd1)
         smStallDone <= 1'b1;
+      // a save state's load
+      if (io_ssx_sm_we[0]) begin
+        smTileBank <= io_ssx_sm_d[1];
+        smAgalletIrq <= io_ssx_sm_d[0];
+      end
+      if (io_ssx_sm_we[1])
+        smAgalletCount <= io_ssx_sm_d;
     end
   end
+  assign io_ssx_sm_q = {smTileBank, smAgalletIrq, smAgalletCount};
 
   // The 68000 alone reset 1 ms after the board, between bus cycles (so no
   // program read is left in flight), for a microsecond. The millisecond is
@@ -1360,7 +1375,11 @@ module Main(
     smAsLen <= ~_cpu_io_as ? 6'd0 : (smAsLen == 6'h3f) ? smAsLen : smAsLen + 6'd1;
   wire        smCpuWaiting = _cpu_io_as & (smAsLen >= 6'd5);
   always @(posedge clock) begin
-    if (reset | ~gameIsSailormn) begin
+    if (io_ss_sysrst) begin
+      smStartupCount <= 16'd0;
+      smStartupPulse <= 5'd31;
+    end
+    else if (reset | ~gameIsSailormn) begin
       smStartupCount <= 16'd31999;
       smStartupPulse <= 5'd0;
     end

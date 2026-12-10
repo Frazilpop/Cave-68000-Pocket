@@ -30,7 +30,16 @@
 //   * the NMI response in 11 T-states – an M1 of 5 with no wait states, then
 //     the two pushes of 3 – where TV80 took 15: the interrupt acknowledge's
 //     two wait states (Auto_Wait, here for IntCycle only) and pushes of 4
-//     (tv80_mcode.v).
+//     (tv80_mcode.v);
+//   * a save state's port (ss_*): the registers read and written a 16-bit
+//     word at a time while the core stands (no cen) – 0 AF, 1 AF', 2 SP,
+//     3 PC (read only), 4 {I, the EXX bank, IFF1, IFF2, IM, HALT, the NMI's
+//     latched edge and its last sample}, 8-15 the register file's eight
+//     pairs (BC, DE, HL, IX, BC', DE', HL', IY) through its own write port;
+//     ss_noint holds off any interrupt or NMI from being taken, and
+//     ss_boundary says the core stands at an instruction's opcode fetch (M1,
+//     T2, before its enable: the instruction before it done, no interrupt
+//     being acknowledged, no prefix fetched).
 // The rest is TV80's.
 
 `define TV80DELAY
@@ -38,9 +47,10 @@
 module tv80_core (/*AUTOARG*/
   // Outputs
   m1_n, iorq, no_read, write, rfsh_n, halt_n, busak_n, A, dout, mc,
-  ts, intcycle_n, IntE, stop,
+  ts, intcycle_n, IntE, stop, ss_q, ss_boundary,
   // Inputs
-  reset_n, clk, cen, wait_n, int_n, nmi_n, busrq_n, dinst, di
+  reset_n, clk, cen, wait_n, int_n, nmi_n, busrq_n, dinst, di,
+  ss_own, ss_noint, ss_we, ss_a, ss_d
   );
   // Beginning of automatic inputs (from unused autoinst inputs)
   // End of automatics
@@ -77,7 +87,14 @@ module tv80_core (/*AUTOARG*/
   output [6:0]  mc;     
   output [6:0]  ts;     
   output        intcycle_n;     
-  output        IntE;           
+  output        IntE;
+  output [15:0] ss_q;
+  output        ss_boundary;
+  input         ss_own;
+  input         ss_noint;
+  input         ss_we;
+  input  [3:0]  ss_a;
+  input  [15:0] ss_d;
   output        stop;           
 
   reg    m1_n;          
@@ -886,8 +903,17 @@ module tv80_core (/*AUTOARG*/
                       F <= `TV80DELAY Save_Mux;
                     default : ;
                   endcase
-                end // if ((tstate == 1 && Save_ALU_r == 1'b0 && Auto_Wait_t1 == 1'b0) ||...              
-            end // if (ClkEn == 1'b1 )         
+                end // if ((tstate == 1 && Save_ALU_r == 1'b0 && Auto_Wait_t1 == 1'b0) ||...
+            end // if (ClkEn == 1'b1 )
+          // (Cave 68000: a save state's words)
+          if (ss_we)
+            case (ss_a)
+              4'd0: begin ACC <= ss_d[15:8]; F  <= ss_d[7:0]; end
+              4'd1: begin Ap  <= ss_d[15:8]; Fp <= ss_d[7:0]; end
+              4'd2: SP <= ss_d;
+              4'd4: begin I <= ss_d[15:8]; Alternate <= ss_d[7]; IStatus <= ss_d[4:3]; end
+              default: ;
+            endcase
         end // else: !if(reset_n == 1'b0 )
     end
   
@@ -1037,14 +1063,14 @@ module tv80_core (/*AUTOARG*/
   tv80_reg i_reg
     (
      .clk                  (clk),
-     .CEN                  (ClkEn),
-     .WEH                  (RegWEH),
-     .WEL                  (RegWEL),
-     .AddrA                (RegAddrA),
+     .CEN                  (ss_own ? 1'b1 : ClkEn),
+     .WEH                  (ss_own ? ss_we && ss_a[3] : RegWEH),
+     .WEL                  (ss_own ? ss_we && ss_a[3] : RegWEL),
+     .AddrA                (ss_own ? ss_a[2:0] : RegAddrA),
      .AddrB                (RegAddrB),
      .AddrC                (RegAddrC),
-     .DIH                  (RegDIH),
-     .DIL                  (RegDIL),
+     .DIH                  (ss_own ? ss_d[15:8] : RegDIH),
+     .DIL                  (ss_own ? ss_d[7:0] : RegDIL),
      .DOAH                 (RegBusA[15:8]),
      .DOAL                 (RegBusA[7:0]),
      .DOBH                 (RegBusB[15:8]),
@@ -1201,6 +1227,11 @@ module tv80_core (/*AUTOARG*/
                 end
               Oldnmi_n <= `TV80DELAY nmi_n;
             end
+          if (ss_we && ss_a == 4'd4)
+            begin
+              NMI_s    <= ss_d[1];
+              Oldnmi_n <= ss_d[0];
+            end
         end
     end
 
@@ -1316,12 +1347,12 @@ module tv80_core (/*AUTOARG*/
                               mcycle <= `TV80DELAY 7'b0000001;
                               IntCycle <= `TV80DELAY 1'b0;
                               NMICycle <= `TV80DELAY 1'b0;
-                              if (NMI_s == 1'b1 && Prefix == 2'b00 ) 
+                              if (NMI_s == 1'b1 && Prefix == 2'b00 && !ss_noint ) 
                                 begin
                                   NMICycle <= `TV80DELAY 1'b1;
                                   IntE_FF1 <= `TV80DELAY 1'b0;
                                 end 
-                              else if ((IntE_FF1 == 1'b1 && INT_s == 1'b1) && Prefix == 2'b00 && SetEI == 1'b0 ) 
+                              else if ((IntE_FF1 == 1'b1 && INT_s == 1'b1) && Prefix == 2'b00 && SetEI == 1'b0 && !ss_noint ) 
                                 begin
                                   IntCycle <= `TV80DELAY 1'b1;
                                   IntE_FF1 <= `TV80DELAY 1'b0;
@@ -1343,10 +1374,16 @@ module tv80_core (/*AUTOARG*/
                         end
                     end
                 end
-              if (tstate[0]) 
+              if (tstate[0])
                 begin
                   m1_n <= `TV80DELAY 1'b0;
                 end
+            end
+          if (ss_we && ss_a == 4'd4)
+            begin
+              IntE_FF1 <= ss_d[6];
+              IntE_FF2 <= ss_d[5];
+              Halt_FF  <= ss_d[2];
             end
         end
     end
@@ -1407,5 +1444,18 @@ module tv80_core (/*AUTOARG*/
         end
     end // always @ *
   
+  // (Cave 68000) a save state's words, and where the core may stand
+  reg [15:0] ss_q;
+  always @*
+    case (ss_a)
+      4'd0: ss_q = {ACC, F};
+      4'd1: ss_q = {Ap, Fp};
+      4'd2: ss_q = SP;
+      4'd3: ss_q = PC;
+      4'd4: ss_q = {I, Alternate, IntE_FF1, IntE_FF2, IStatus, Halt_FF, NMI_s, Oldnmi_n};
+      default: ss_q = ss_a[3] ? RegBusA : 16'h0000;
+    endcase
+  assign ss_boundary = mcycle[0] && tstate[2] && !IntCycle && !NMICycle && Prefix == 2'b00;
+
 endmodule // T80
 
