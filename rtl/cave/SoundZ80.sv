@@ -532,6 +532,15 @@ module SoundZ80 #(
 
   assign io_reply = {8'h00, fifoQ};
   assign io_reply_empty = empty;
+  // One write port: the Z80's push, or the save state's byte while the
+  // engine owns the board (the Z80 parked, no push). Quartus still builds it
+  // from registers, as its read address is muxed for the save state.
+  wire        fifoWe = !sreset && (pushOk || ssFifoW);
+  wire [4:0]  fifoWa = ssFifoW ? io_ss_addr[4:0] : wptr;
+  wire [7:0]  fifoWd = ssFifoW ? io_ss_d[7:0] : dout;
+  always @(posedge clock)
+    if (fifoWe)
+      fifo[fifoWa] <= fifoWd;
   wire        ssWordW = own && io_ss_we && io_ss_addr[13:4] == 10'h061;
   wire [3:0]  ssWord  = io_ss_addr[3:0];
   assign ssLagW = ssWordW && ssWord == 4'd0;
@@ -557,16 +566,12 @@ module SoundZ80 #(
         nmiPending <= 1'b1;
       if (cmdLine[SYNC-5])
         latch <= cmdHeld;
-      if (pushOk) begin
-        fifo[wptr] <= dout;
+      if (pushOk)
         wptr <= wptr + 5'd1;
-      end
       rptr <= rptrNext;
       empty <= pushOk ? 1'b0 : pop ? (rptrNext == wptr) : empty;
       if (ioWr && port == 8'h00)
         bank <= dout[4:0];
-      if (ssFifoW)
-        fifo[io_ss_addr[4:0]] <= io_ss_d[7:0];
       if (ssWordW)
         case (ssWord)
           4'd1: begin bank <= io_ss_d[15:11]; nmiPending <= io_ss_d[10]; empty <= io_ss_d[9]; wptr <= io_ss_d[8:4]; end
