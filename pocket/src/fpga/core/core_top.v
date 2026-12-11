@@ -32,8 +32,8 @@
 //   0xF7000000    analogizer.bin, the Analogizer's      pocket_analogizer
 //                 settings (write only)
 //   0xF8000000-   APF command bridge                    core_bridge_cmd
-//   0x40000000-   save state, 0x50000 bytes, r/w        pocket_state (on
-//                 the bitstreams with save states, CAVE_SS)
+//   0x40000000-   save state, 0x50000 bytes, r/w        pocket_state
+//                 (CAVE_SS)
 //
 // DATA SLOTS (dist/Cores/frazilpop.Cave 68000/data.json), in table order:
 //
@@ -53,11 +53,9 @@
 `define CORE_SND_DIAG
 `endif
 
-// Save states (Memories and Sleep): on DonPachi's bitstream first, the one
-// with room for them; the others answer savestate_supported 0.
-`ifdef CAVE_OKI
+// Save states (Memories and Sleep), on all three bitstreams. Without CAVE_SS
+// the core answers savestate_supported 0 (a fit for room, or a test).
 `define CAVE_SS
-`endif
 
 module core_top (
 
