@@ -49,8 +49,9 @@
 // count from the sound board's reset (MAME's time 0 there, SYNC clocks after
 // the board's). The mix is MAME's:
 // the YM2151's left and right at 0.30, each OKI at 1.0 (half SoundOki's
-// sums), clamped to 16 bits, held, and strobed at 88,200 Hz for the shell's
-// resampler.
+// sums), times the shell's gain (io_gain: 1.0 at MAME's levels; the Volume
+// setting's), clamped to 16 bits, held, and strobed at 88,200 Hz for the
+// shell's resampler.
 //
 // The sound ROM port's addresses are the Z80's ROM at 0, OKI 0's 2 MB at
 // 0x80000 and OKI 1's at 0x280000 (build_rom.py's z80, oki0 and oki1, one
@@ -115,6 +116,7 @@ module SoundZ80 #(
   input  wire        io_rom_valid,
 
   // audio
+  input  wire [11:0] io_gain,           // the speaker's gain, 1024 = 1.0 (CaveSoundGain)
   output reg  [15:0] io_audio,          // held between strobes
   output reg         io_audio_valid,    // 88,200 Hz
   output reg         io_overrun,        // an OKI sample late, or the YM2151's queue full
@@ -657,6 +659,7 @@ module SoundZ80 #(
     .io_rom_dout       (io_rom_dout),
     .io_rom_wait_n     (okiWait_n),
     .io_rom_valid      (okiValid),
+    .io_gain           (12'd1024),       // its io_audio is not used
     .io_audio          (),
     .io_audio_valid    (),
     .io_overrun        (okiOverrun),
@@ -728,7 +731,8 @@ module SoundZ80 #(
   wire signed [21:0] mix = $signed(ymProd[32:16]) +
                            $signed({{2{oki0[19]}}, oki0[19:1]}) +
                            $signed({{2{oki1[19]}}, oki1[19:1]});
-  wire [15:0] mixClamped = (mix > 22'sd32767) ? 16'h7fff : (mix < -22'sd32768) ? 16'h8000 : mix[15:0];
+  wire [15:0] mixClamped;               // times the gain (exactly 1.0 at MAME's levels)
+  CaveSoundGain #(.W (22)) gainOut (.x (mix), .gain (io_gain), .y (mixClamped));
 
   reg  [19:0] outAcc;                   // 2646 / 960,000 a clock
   wire [19:0] outNext = outAcc + 20'd2646;

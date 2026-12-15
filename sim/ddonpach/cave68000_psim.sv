@@ -37,6 +37,7 @@ module cave68000_psim #(
   input  wire        keys,
   input  wire [15:0] key1, key2,
   input  wire [1:0]  rapid,              // the Rapid Shot setting
+  input  wire        volume,             // the Volume setting (pocket_volume)
   output wire [7:0]  dbg_p1, dbg_p2,     // the board's words, either way
   input  wire [15:0] dsw,
 
@@ -145,6 +146,10 @@ module cave68000_psim #(
   assign dbg_p1 = b_p1;
   assign dbg_p2 = b_p2;
 
+  // the speaker's gain as core_top makes it
+  wire [11:0] snd_gain;
+  pocket_volume vol (.clk (clk_cpu), .game (game), .volume (volume), .gain (snd_gain));
+
   wire ss_settle;                      // the settle point's refresh (clk)
   cave68000_mem #(.AW (AW), .SPR_PORTS (SPR_PORTS)) mem (
     .clk (clk), .rst (rst), .clk_cpu (clk_cpu), .rst_cpu (rst_cpu),
@@ -161,7 +166,7 @@ module cave68000_psim #(
     .xram_mask (xram_mask), .xram_din (xram_din), .xram_dout (xram_dout),
     .nv_addr (6'd0), .nv_din (16'd0), .nv_we (1'b0), .nv_dout (), .nv_dirty (), .nv_dirty_clr (1'b0),
     .ce_pix (ce_pix), .hs (hs), .vs (vs), .hblank (hblank), .vblank (vblank), .de (de),
-    .r (r), .g (g), .b (b), .snd (snd), .snd_sample (snd_sample), .snd_overrun (snd_overrun),
+    .r (r), .g (g), .b (b), .snd_gain (snd_gain), .snd (snd), .snd_sample (snd_sample), .snd_overrun (snd_overrun),
     .spr_swap (), .cpu_as (), .diag_clr (1'b0), .fb_rows_written (fb_rows_written), .fb_rows_read (fb_rows_read),
     .fb_rd_wait_max (fb_rd_wait_max),
     .ss_rst (ss_rst), .ss_save (ss_save), .ss_go (ss_go), .ss_status (ss_status),

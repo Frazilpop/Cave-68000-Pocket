@@ -82,6 +82,7 @@ int main(int argc, char** argv) {
     auto clock = [&]() { t->clock = 0; t->eval(); t->clock = 1; t->eval(); };
 
     t->reset = 1; t->io_pause = 0;
+    t->io_gain = 1024;                  // MAME's levels
     t->io_oki_0_wr = 0; t->io_oki_1_wr = 0; t->io_nmk_wr = 0;
     t->io_rom_wait_n = 1; t->io_rom_valid = 0;
     for (int i = 0; i < 8; i++) clock();

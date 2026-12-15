@@ -39,7 +39,9 @@
 //     when the point was at 1 already, the taking comes first;
 //   * the output, times the left and the right level (MAME's update_volumes)
 //     and halved, is added to the sample. The sum over the voices and both
-//     sides, divided by 256, is the mono speaker MAME mixes (16 bits).
+//     sides, divided by 256, is the mono speaker MAME mixes (16 bits), here
+//     times the shell's gain first (io_gain: 1.0 at MAME's levels; the
+//     Volume setting's).
 //
 // The 4-bit ADPCM as MAME decodes it: positions count nibbles, high nibble
 // first; the loop start is remembered the first time through, the loop end
@@ -77,6 +79,7 @@ module ChannelController #(
   output [2:0]  io_restartIndex,
   output        io_ended,
   output [2:0]  io_endedIndex,
+  input  [11:0] io_gain,           // the speaker's gain, 1024 = 1.0 (CaveSoundGain)
   output        io_audio_valid,
   output [15:0] io_audio,
   output        io_overrun,
@@ -227,10 +230,11 @@ module ChannelController #(
   wire [19:0] rampMag = {3'd0, currMag} * 20'd15;
   wire signed [15:0] rampNext = curr[15] ? -$signed({1'b0, rampMag[18:4]}) : $signed({1'b0, rampMag[18:4]});
 
-  // the output: the sum over 256, towards zero, held to 16 bits
+  // the output: the sum over 256, towards zero, times the gain (exactly 1.0
+  // at MAME's levels), held to 16 bits
   wire signed [28:0] accOut = (acc + (acc[28] ? 29'sd255 : 29'sd0)) >>> 8;
-  wire [15:0] audioOut = accOut > 29'sd32767 ? 16'h7fff :
-                         accOut < -29'sd32768 ? 16'h8000 : accOut[15:0];
+  wire [15:0] audioOut;
+  CaveSoundGain #(.W (29)) gainOut (.x (accOut), .gain (io_gain), .y (audioOut));
 
   wire [9:0] stepSize = (io_fnum[7:0] + 10'd1);   // ADPCM: fnum & 0xff, + 1
 

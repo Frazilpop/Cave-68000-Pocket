@@ -6,7 +6,7 @@
 //          [--trace file] [--trace-count N] [--trace-data-only] [--ss-measure]
 //          [--prog file --replay N] [--wav file] [--ymz-log file] [--ymz-trace file]
 //          [--oki-log file] [--oki-samples prefix] [--z80-log file]
-//          [--press list] [--rapid N] [--inputs-log]
+//          [--press list] [--rapid N] [--inputs-log] [--volume N] [--gain N]
 //          [--anz-file analogizer.bin] [--anz-raw] [--anz-pad snes|nes|db15]
 //          [--anz-cont HEX,HEX]
 //          [--state-save F FILE | --state-load FILE [--load-at F] [--resave FILE]]
@@ -99,7 +99,10 @@
 // place of the board's words, so "K1 Select" is the coin and "K1 Start"
 // start. --rapid N sets the Rapid Shot setting (0 R, 1 X, 2 R and X, 3
 // Off). --inputs-log writes inputs.csv: the board's p1 and p2 at every
-// change, with the frame and the line it changed on.
+// change, with the frame and the line it changed on. --volume N sets the
+// Volume setting (0 MAME, 1 Balanced: the shell's pocket_volume gain for the
+// game into the board's mix); --pocket builds only, as --rapid. --gain N
+// gives the board harness's mix a gain of its own (1024 = 1.0, the default).
 //
 // Built with -DANALOGIZER (sim/ddonpach/build.sh --anz, build/obj_anz/), the
 // shell's pocket_analogizer is on the board's raster. --anz-file writes the
@@ -247,7 +250,7 @@ int main(int argc, char** argv) {
     int br_period = 75;
     long br_short = -1;
     struct Press { int from, to, port, bit; };     // port 0 p1, 1 p2, 2 coin, 3 start, 4 service, 5 pause, 6 key1, 7 key2
-    int rapid_set = 0;
+    int rapid_set = 0, volume_set = 0, gain_set = 1024;
     bool inputs_log = false, use_keys = false;
     std::vector<Press> presses;
     auto parse_presses = [&](const char* list) -> bool {
@@ -331,6 +334,8 @@ int main(int argc, char** argv) {
             if (!parse_presses(argv[++i])) return 2;
         }
         else if (!strcmp(argv[i], "--rapid") && i + 1 < argc)       rapid_set = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--volume") && i + 1 < argc)      volume_set = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--gain") && i + 1 < argc)        gain_set = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--inputs-log"))                   inputs_log = true;
         else {
             std::string s = argv[i];
@@ -387,9 +392,12 @@ int main(int argc, char** argv) {
     t->p1 = 0; t->p2 = 0; t->coin = 0; t->start = 0; t->service = 0; t->pause = 0;
 #ifdef POCKET_MEM
     t->keys = use_keys; t->key1 = 0; t->key2 = 0; t->rapid = rapid_set & 3;
+    t->volume = volume_set & 1;
     FILE* in_log = inputs_log ? fopen((outdir + "/inputs.csv").c_str(), "w") : nullptr;
     if (in_log) fprintf(in_log, "frame,line,p1,p2\n");
     int in_p1_prev = -1, in_p2_prev = -1;
+#else
+    t->snd_gain = gain_set & 0xfff;
 #endif
     t->dsw = 0xfffb;
     t->ss_rst = 1; t->ss_save = 0; t->ss_go = 0; t->ss_rd = 0; t->ss_wr = 0; t->ss_addr = 0; t->ss_di = 0;

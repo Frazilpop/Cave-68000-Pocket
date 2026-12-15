@@ -85,6 +85,7 @@ module cave68000_sim (
   input  wire [1:0]  coin, start,
   input  wire        service, pause,
   input  wire [15:0] dsw,
+  input  wire [11:0] snd_gain,           // the speaker's gain, 1024 = 1.0 (MAME's levels)
   // the loader's stream (the Z80 build keeps its sound CPU's first 16 KB)
   input  wire        dl_wr,
   input  wire [24:0] dl_addr,
@@ -274,6 +275,7 @@ module cave68000_sim (
     .xram_mask (xram_mask), .xram_din (xram_din), .xram_dout (xram_dout),
     .p1 (p1), .p2 (p2), .coin (coin), .start (start),
     .service (service), .pause (pause), .dsw (dsw),
+    .snd_gain (snd_gain),
     .prog_rd (prog_rd), .prog_addr (prog_a), .prog_dout (prog_dout),
     .prog_wait_n (prog_wait_n), .prog_valid (prog_valid),
     .snd_rd (snd_rd), .snd_addr (snd_a), .snd_dout (snd_dout),

@@ -74,6 +74,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/cave/CaveSyncReadMem.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/cave/CaveTileRomClockCrossing.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/cave/CaveTrueDualPortRam.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/cave/CaveVideoTiming.sv
+set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/cave/CaveSoundGain.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/cave/ChannelController.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/cave/ColorMixer.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/cave/EEPROM.sv

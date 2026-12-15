@@ -50,6 +50,20 @@
                 ]
             },
             {
+                "name": "Volume",
+                "id": 18,
+                "type": "list",
+                "enabled": true,
+                "persist": true,
+                "address": "0xF1000020",
+                "defaultval": 0,
+                "mask": "0xFFFFFFFE",
+                "options": [
+                    { "value": 0, "name": "MAME" },
+                    { "value": 1, "name": "Balanced" }
+                ]
+            },
+            {
                 "name": "Diagnostic overlay",
                 "id": 14,
                 "type": "check",

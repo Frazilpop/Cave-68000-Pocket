@@ -50,6 +50,7 @@ module YMZ280B #(
   input  [7:0]  io_rom_dout,
   input         io_rom_wait_n,
   input         io_rom_valid,
+  input  [11:0] io_gain,              // the speaker's gain, 1024 = 1.0
   output        io_audio_valid,
   output [15:0] io_audio,
   output        io_irq,
@@ -328,6 +329,7 @@ module YMZ280B #(
     .io_restartIndex(restartIndex),
     .io_ended       (channelEnded),
     .io_endedIndex  (endedIndex),
+    .io_gain        (io_gain),
     .io_audio_valid (io_audio_valid),
     .io_audio       (io_audio),
     .io_overrun     (io_overrun),

@@ -43,6 +43,7 @@ module tb_ymz280b_top (
     .io_rom_0_dout    (rom_dout),
     .io_rom_0_wait_n  (rom_wait_n),
     .io_rom_0_valid   (rom_valid),
+    .io_gain          (12'd1024),       // MAME's levels
     .io_audio         (audio),
     .io_audio_valid   (audio_valid),
     .io_overrun       (overrun)

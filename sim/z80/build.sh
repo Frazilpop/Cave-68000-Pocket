@@ -18,4 +18,4 @@ verilator --cc --exe --build -j 0 -O3 --x-assign fast --x-initial 0 \
   --top-module SoundZ80 --Mdir "$OBJ" -o tb_z80 \
   -CFLAGS "-O2 -std=c++17" \
   "$TV80/tv80_core.v" "$TV80/tv80_alu.v" "$TV80/tv80_mcode.v" "$TV80/tv80_reg.v" \
-  rtl/cave/YM2151.sv rtl/cave/CaveVoiceRam.sv rtl/cave/SoundOki.sv rtl/cave/SoundZ80.sv sim/z80/tb_z80.cpp
+  rtl/cave/YM2151.sv rtl/cave/CaveVoiceRam.sv rtl/cave/CaveSoundGain.sv rtl/cave/SoundOki.sv rtl/cave/SoundZ80.sv sim/z80/tb_z80.cpp

@@ -40,7 +40,8 @@
 // the engine finds it out, a few clocks later.
 //
 // The output: OKI 0 at 1.6 and OKI 1 at 1.0 (cave.cpp's routes) into MAME's
-// 16-bit speaker, 0.8 and 0.5 of the sums (0.8 as 205 / 256), clamped; held,
+// 16-bit speaker, 0.8 and 0.5 of the sums (0.8 as 205 / 256), times the
+// shell's gain (io_gain: 1.0 at MAME's levels; the Volume setting's), clamped; held,
 // and strobed at 88,200 Hz (2646 / 960,000 a clock) for the shell's
 // resampler, which takes the YMZ280B's rate.
 //
@@ -92,6 +93,7 @@ module SoundOki #(
   input  wire [7:0]  io_rom_dout,
   input  wire        io_rom_wait_n,
   input  wire        io_rom_valid,
+  input  wire [11:0] io_gain,         // the speaker's gain, 1024 = 1.0 (CaveSoundGain)
   output reg  [15:0] io_audio,        // held between strobes
   output reg         io_audio_valid,  // 88,200 Hz
   output reg         io_overrun,      // the queue overflowed or a sample came late
@@ -258,10 +260,12 @@ module SoundOki #(
   wire [18:0] phraseLength = {1'b0, phraseStop} - {1'b0, phraseStart} + 19'd1;
   wire        phraseNone  = !(phraseStart < phraseStop);
 
-  // the mix: OKI 0 * 0.8 + OKI 1 * 0.5, clamped
+  // the mix: OKI 0 * 0.8 + OKI 1 * 0.5, times the gain (exactly 1.0 at
+  // MAME's levels), clamped
   wire signed [27:0] mix0 = io_sample_0 * 28'sd205;
   wire signed [20:0] mix  = $signed(mix0[27:8]) + $signed({io_sample_1[19], io_sample_1[19:1]});
-  wire [15:0] mixClamped  = (mix > 21'sd32767) ? 16'h7fff : (mix < -21'sd32768) ? 16'h8000 : mix[15:0];
+  wire [15:0] mixClamped;
+  CaveSoundGain #(.W (21)) gainOut (.x (mix), .gain (io_gain), .y (mixClamped));
 
   // what is written into the records: a word from the engine, a start (the
   // same record for each voice it starts), or a voice's nibble played

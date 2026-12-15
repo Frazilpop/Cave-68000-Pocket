@@ -432,6 +432,9 @@ wire [31:0] ss_bridge_rd;
 //   0xF100001C [1:0]   Rapid Shot: which key is rapid shot (pocket_inputs):
 //                      0 R, 1 X, 2 R and X, 3 Off. On X, X is no longer
 //                      button 3.
+//   0xF1000020 [0]     Volume (pocket_volume): 0 MAME, the board's mix as
+//                      MAME has it; 1 Balanced, a gain a game before the
+//                      mix's clamp, each near DoDonPachi's loudness.
 
 reg  [3:0]  game_74  = 4'd0;
 wire        osnotify_inmenu;                //   APF's menu open (core_bridge_cmd, clk_74a)
@@ -441,6 +444,7 @@ wire        test_74  = (test_cnt != 17'd0);
 reg         diag_74  = 1'b0;
 reg  [1:0]  rot_74   = 2'd0;
 reg  [1:0]  rapid_74 = 2'd0;
+reg         vol_74   = 1'b0;
 reg  [16:0] hrst_cnt = 17'd0;               //   1 ms at 74.25 MHz = 74,250
 wire        hrst_74  = (hrst_cnt != 17'd0);
 
@@ -463,6 +467,7 @@ always @(posedge clk_74a) begin
         32'hF1000014: diag_74  <= bridge_wr_data[0];
         32'hF1000018: rot_74   <= bridge_wr_data[1:0];
         32'hF100001C: rapid_74 <= bridge_wr_data[1:0];
+        32'hF1000020: vol_74   <= bridge_wr_data[0];
         default: ;
         endcase
     end
@@ -478,6 +483,7 @@ always @(posedge clk_74a) begin
     32'hF1000014: bridge_rd_data <= {31'd0, diag_74};
     32'hF1000018: bridge_rd_data <= {30'd0, rot_74};
     32'hF100001C: bridge_rd_data <= {30'd0, rapid_74};
+    32'hF1000020: bridge_rd_data <= {31'd0, vol_74};
     32'hF8??????: bridge_rd_data <= cmd_bridge_rd_data;
     default:      bridge_rd_data <= 32'd0;
     endcase
@@ -1067,6 +1073,13 @@ wire        sram_ready_96 = 1'b1;
 
 assign      board_loaded = rom_loaded & (&ps_ready) & sram_ready_96;
 
+// The Volume setting: the speaker's gain for the game (pocket_volume), 1.0
+// at MAME's levels; into the board's mix on clk_cpu
+wire        vol_cpu;
+wire [11:0] snd_gain;
+pocket_sync_bus #(.W(1)) s_vol_cpu (.clk (clk_cpu), .d (vol_74), .q (vol_cpu));
+pocket_volume u_volume (.clk (clk_cpu), .game (game), .volume (vol_cpu), .gain (snd_gain));
+
 cave68000_mem #(.AW(SDR_AW)) u_board (
     .clk        (clk),      .rst     (board_rst),
     .clk_cpu    (clk_cpu),  .rst_cpu (rst_cpu),
@@ -1103,6 +1116,7 @@ cave68000_mem #(.AW(SDR_AW)) u_board (
     .hblank     (hblank),   .vblank  (vblank_b), .de (de),
     .r          (r),        .g       (g),       .b       (b),
 
+    .snd_gain   (snd_gain),
     .snd        (snd),      .snd_sample (snd_sample), .snd_overrun (snd_overrun),
 
     .spr_swap   (spr_swap),

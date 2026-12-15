@@ -29,6 +29,7 @@ module Sound #(
   input  [7:0]  io_rom_0_dout,
   input         io_rom_0_wait_n,
   input         io_rom_0_valid,
+  input  [11:0] io_gain,              // the speaker's gain, 1024 = 1.0 (CaveSoundGain)
   output [15:0] io_audio,             // held between samples
   output        io_audio_valid,       // a new sample (the chip's clock / 192)
   output        io_overrun,           // a sample was late
@@ -60,6 +61,7 @@ module Sound #(
     .io_rom_dout    (io_rom_0_dout),
     .io_rom_wait_n  (io_rom_0_wait_n),
     .io_rom_valid   (io_rom_0_valid),
+    .io_gain        (io_gain),
     .io_audio_valid (io_audio_valid),
     .io_audio       (io_audio),
     .io_irq         (io_ctrl_irq),

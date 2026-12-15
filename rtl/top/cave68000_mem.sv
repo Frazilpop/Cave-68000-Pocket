@@ -91,6 +91,7 @@ module cave68000_mem #(
   output wire [7:0]    r, g, b,
 
   // audio, on clk_cpu
+  input  wire [11:0]   snd_gain,         // 1024 = 1.0, as cave68000's
   output wire [15:0]   snd,
   output wire          snd_sample,
   output wire          snd_overrun,
@@ -193,7 +194,7 @@ module cave68000_mem #(
     .ee_rd (ee_rd), .ee_wr (ee_wr), .ee_addr (ee_addr), .ee_din (ee_din),
     .ee_dout (ee_dout), .ee_wait_n (1'b1), .ee_valid (ee_valid),
     .ce_pix (ce_pix), .hs (hs), .vs (vs), .hblank (hblank), .vblank (vblank), .de (de),
-    .r (r), .g (g), .b (b), .snd (snd), .snd_sample (snd_sample), .snd_overrun (snd_overrun),
+    .r (r), .g (g), .b (b), .snd_gain (snd_gain), .snd (snd), .snd_sample (snd_sample), .snd_overrun (snd_overrun),
     .spr_swap (spr_swap), .cpu_as (cpu_as),
     .ss_rst (ss_rst), .ss_save (ss_save), .ss_go (ss_go), .ss_status (ss_status),
     .ss_loading (ss_loading), .ss_refused (ss_refused), .ss_addr (ss_addr),

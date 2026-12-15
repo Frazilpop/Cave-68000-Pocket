@@ -138,7 +138,10 @@ module cave68000 (
 
   // Audio, on clk_cpu: the YMZ280B's mono output, held between samples;
   // snd_sample marks each new one (the chip's clock / 192), snd_overrun one
-  // that came late (the OKI build: the two OKIs mixed, strobed at 88,200 Hz)
+  // that came late (the OKI build: the two OKIs mixed, strobed at 88,200 Hz).
+  // snd_gain (clk_cpu) multiplies the mix before its 16-bit clamp: 1024 = 1.0,
+  // MAME's levels exactly (CaveSoundGain).
+  input  wire [11:0] snd_gain,
   output wire [15:0] snd,
   output wire        snd_sample,
   output wire        snd_overrun,
@@ -733,6 +736,7 @@ module cave68000 (
     .io_rom_dout    (_sound_io_rom_0_dout),
     .io_rom_wait_n  (_sound_io_rom_0_wait_n),
     .io_rom_valid   (_sound_io_rom_0_valid),
+    .io_gain        (snd_gain),
     .io_audio       (snd),
     .io_audio_valid (snd_sample),
     .io_overrun     (snd_overrun),
@@ -777,6 +781,7 @@ module cave68000 (
     .io_rom_dout           (_sound_io_rom_0_dout),
     .io_rom_wait_n         (_sound_io_rom_0_wait_n),
     .io_rom_valid          (_sound_io_rom_0_valid),
+    .io_gain               (snd_gain),
     .io_audio              (snd),
     .io_audio_valid        (snd_sample),
     .io_overrun            (snd_overrun),
@@ -815,6 +820,7 @@ module cave68000 (
     .io_rom_0_dout         (_sound_io_rom_0_dout),
     .io_rom_0_wait_n       (_sound_io_rom_0_wait_n),
     .io_rom_0_valid        (_sound_io_rom_0_valid),
+    .io_gain               (snd_gain),
     .io_audio              (snd),
     .io_audio_valid        (snd_sample),
     .io_overrun            (snd_overrun),

@@ -141,6 +141,7 @@ int main(int argc, char **argv) {
   };
   top->reset = 1;
   top->io_pause = 0;
+  top->io_gain = 1024;                 // MAME's levels
   top->io_flush = 0;
   top->io_cmd_wr = 0;
   top->io_reply_rd = 0;
