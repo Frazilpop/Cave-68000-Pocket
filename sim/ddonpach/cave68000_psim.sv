@@ -32,6 +32,12 @@ module cave68000_psim #(
   input  wire [7:0]  p1, p2,
   input  wire [1:0]  coin, start,
   input  wire        service, pause,
+  // the players' controls as the shell has them (cont_key's order), through
+  // the shell's pocket_inputs, in place of p1, p2, coin and start when keys
+  input  wire        keys,
+  input  wire [15:0] key1, key2,
+  input  wire [1:0]  rapid,              // the Rapid Shot setting
+  output wire [7:0]  dbg_p1, dbg_p2,     // the board's words, either way
   input  wire [15:0] dsw,
 
   // the loader's stream past the SDRAM (the EEPROM's seed)
@@ -122,12 +128,29 @@ module cave68000_psim #(
   wire [15:0] xram_addr, xram_din, xram_dout;
   wire [1:0]  xram_mask;
 
+  // the shell's input mapping, on the board's vblank brought to clk_cpu as
+  // core_top's synch_3 does (three flops)
+  reg  [2:0] vb_s = 3'd0;
+  always @(posedge clk_cpu) vb_s <= {vb_s[1:0], vblank};
+  wire [7:0] k_p1, k_p2;
+  wire [1:0] k_coin, k_start;
+  pocket_inputs inputs (
+    .clk (clk_cpu), .k1 (key1), .k2 (key2), .rot (2'd0), .rapid (rapid), .vb (vb_s[2]),
+    .p1 (k_p1), .p2 (k_p2), .coin (k_coin), .start (k_start)
+  );
+  wire [7:0] b_p1    = keys ? k_p1    : p1;
+  wire [7:0] b_p2    = keys ? k_p2    : p2;
+  wire [1:0] b_coin  = keys ? k_coin  : coin;
+  wire [1:0] b_start = keys ? k_start : start;
+  assign dbg_p1 = b_p1;
+  assign dbg_p2 = b_p2;
+
   wire ss_settle;                      // the settle point's refresh (clk)
   cave68000_mem #(.AW (AW), .SPR_PORTS (SPR_PORTS)) mem (
     .clk (clk), .rst (rst), .clk_cpu (clk_cpu), .rst_cpu (rst_cpu),
     .clk_vid (clk_vid), .rst_vid (rst_vid),
     .rom_loaded (rom_loaded), .game (game),
-    .p1 (p1), .p2 (p2), .coin (coin), .start (start),
+    .p1 (b_p1), .p2 (b_p2), .coin (b_coin), .start (b_start),
     .service (service), .pause (pause), .dsw (dsw),
     .rom_req (rom_req), .rom_addr (rom_addr), .rom_ack (rom_ack), .rom_dout (rom_dout),
     .row_req (row_req), .row_we (row_we), .row_addr (row_addr),

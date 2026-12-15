@@ -429,6 +429,9 @@ wire [31:0] ss_bridge_rd;
 //                      2 Tate (right), the same turned half round, the Pocket
 //                      turned a quarter clockwise. The scaler mode (video,
 //                      below) and the D-pad (inputs) both follow it.
+//   0xF100001C [1:0]   Rapid Shot: which key is rapid shot (pocket_inputs):
+//                      0 R, 1 X, 2 R and X, 3 Off. On X, X is no longer
+//                      button 3.
 
 reg  [3:0]  game_74  = 4'd0;
 wire        osnotify_inmenu;                //   APF's menu open (core_bridge_cmd, clk_74a)
@@ -437,6 +440,7 @@ reg  [16:0] test_cnt  = 17'd0;              //   1 ms, as the reset
 wire        test_74  = (test_cnt != 17'd0);
 reg         diag_74  = 1'b0;
 reg  [1:0]  rot_74   = 2'd0;
+reg  [1:0]  rapid_74 = 2'd0;
 reg  [16:0] hrst_cnt = 17'd0;               //   1 ms at 74.25 MHz = 74,250
 wire        hrst_74  = (hrst_cnt != 17'd0);
 
@@ -458,6 +462,7 @@ always @(posedge clk_74a) begin
         32'hF100000C: hrst_cnt <= 17'd74250;
         32'hF1000014: diag_74  <= bridge_wr_data[0];
         32'hF1000018: rot_74   <= bridge_wr_data[1:0];
+        32'hF100001C: rapid_74 <= bridge_wr_data[1:0];
         default: ;
         endcase
     end
@@ -472,6 +477,7 @@ always @(posedge clk_74a) begin
     32'hF0000000: bridge_rd_data <= {28'd0, game_74};
     32'hF1000014: bridge_rd_data <= {31'd0, diag_74};
     32'hF1000018: bridge_rd_data <= {30'd0, rot_74};
+    32'hF100001C: bridge_rd_data <= {30'd0, rapid_74};
     32'hF8??????: bridge_rd_data <= cmd_bridge_rd_data;
     default:      bridge_rd_data <= 32'd0;
     endcase
@@ -695,18 +701,10 @@ localparam [15:0] DSW = 16'hfffb;
 // one cycle earlier on one bit than another is invisible to a game polling
 // at 57 Hz.
 //
-//   p1/p2 = {b4,b3,b2,b1,right,left,down,up} is exactly key[7:0]:
-//   up, down, left, right, A (button 1, shot), B (button 2, bomb), X (button
-//   3), Y (button 4, gaia and theroes). Select is the coin, Start is start.
-//
-// R (key[9], trig_r1) is rapid shot: button 1 pressed on one frame and
-// released on the next, toggled once a frame at the end of vblank (below).
-// The games read their buttons once a frame, each at its own point in it, so
-// they see a new press every other frame, the fastest they can use: in
-// MAME's ddonpach that is shots and never the laser, the same score as two
-// frames on and two off. A wins: button 1 is A or the rapid press, so A and
-// R together are the button held. The phase rests pressed while R is up, so
-// R fires on the frame it is pressed.
+// pocket_inputs makes the board's words from them: A, B, X, Y buttons 1-4,
+// Select the coin, Start start, the D-pad turned for Tate, and rapid shot on
+// the key the Rapid Shot setting gives (R by default), toggled once a frame
+// at the end of vblank.
 //
 // In Tate the Pocket is held on its side, so the D-pad is turned to the
 // game's directions: with the Pocket turned left (anticlockwise) its right
@@ -728,27 +726,15 @@ wire       k1_pocket;
 synch_3 s_k1_type (.i(cont1_key[31:28] == 4'h1 && !p1_snac), .o(k1_pocket),
                    .clk(clk_cpu), .rise(), .fall());
 
-wire [1:0] rot_cpu;
-pocket_sync_bus #(.W(2)) s_rot_cpu (.clk (clk_cpu), .d (rot_74), .q (rot_cpu));
+wire [1:0] rot_cpu, rapid_cpu;
+pocket_sync_bus #(.W(2)) s_rot_cpu   (.clk (clk_cpu), .d (rot_74),   .q (rot_cpu));
+pocket_sync_bus #(.W(2)) s_rapid_cpu (.clk (clk_cpu), .d (rapid_74), .q (rapid_cpu));
 wire       vert_cpu = !(game == 4'd4 || game == 4'd6 || game == 4'd10);
-
-//                       {right, left, down, up}
-function [3:0] dpad_turn(input [3:0] d, input [1:0] rot);
-    case (rot)
-    2'd1:    dpad_turn = {d[1], d[0], d[2], d[3]};   // Tate (left)
-    2'd2:    dpad_turn = {d[0], d[1], d[3], d[2]};   // Tate (right)
-    default: dpad_turn = d;
-    endcase
-endfunction
 wire [1:0] rot_in = vert_cpu && k1_pocket ? rot_cpu : 2'd0;
 
-reg  [1:0] rapid    = 2'b11;                //   {p2, p1}: the rapid press's phase
-wire [1:0] rapid_b1 = {k2[9], k1[9]} & rapid;
-
-wire [7:0] in_p1    = {k1[7:4] | {3'd0, rapid_b1[0]}, dpad_turn(k1[3:0], rot_in)};
-wire [7:0] in_p2    = {k2[7:4] | {3'd0, rapid_b1[1]}, k2[3:0]};
-wire [1:0] in_coin  = {k2[14], k1[14]};
-wire [1:0] in_start = {k2[15], k1[15]};
+wire [7:0] in_p1, in_p2;
+wire [1:0] in_coin, in_start;
+// (pocket_inputs below, by vb_cpu)
 
 wire test_cpu;
 synch_3 s_test (.i(test_opt), .o(test_cpu), .clk(clk_cpu), .rise(), .fall());
@@ -1308,6 +1294,14 @@ localparam [5:0] CPU_AS_ZW = 6'd5;
 
 wire        vb_cpu, diag_clr_cpu;
 synch_3 s_vb_cpu   (.i(vblank_b), .o(vb_cpu), .clk(clk_cpu), .rise(), .fall());
+
+// the players' controls into the board's words (inputs, above)
+pocket_inputs inputs (
+    .clk (clk_cpu), .k1 (k1), .k2 (k2), .rot (rot_in), .rapid (rapid_cpu),
+    .vb (vb_cpu),
+    .p1 (in_p1), .p2 (in_p2), .coin (in_coin), .start (in_start)
+);
+
 synch_3 s_diag_cpu (.i(diag_opt), .o(), .clk(clk_cpu), .rise(), .fall(diag_clr_cpu));
 reg         vb_cpu_q = 1'b0, inmenu_q = 1'b0, as_seen = 1'b0;
 reg  [5:0]  as_len   = 6'd0;
@@ -1348,14 +1342,6 @@ wire [31:0] diag_c4 = {4'd2, snd_lines_f, snd_peak};
 `else
 wire [31:0] diag_c4 = draw_max;
 `endif
-
-// Rapid shot's phase (inputs, above): flipped at the end of vblank, clear
-// of the reads made as vblank begins (ddonpach's, in its interrupt).
-always @(posedge clk_cpu) begin
-    if (!vb_cpu && vb_cpu_q) rapid <= ~rapid;
-    if (!k1[9]) rapid[0] <= 1'b1;
-    if (!k2[9]) rapid[1] <= 1'b1;
-end
 
 wire [63:0] exp_line = {exp_w3, exp_w2, exp_w1, exp_w0};
 wire [15:0] diag_flags = {f_late, ps_ready[1] & ~ps_fail[1], ps_ready[0] & ~ps_fail[0],

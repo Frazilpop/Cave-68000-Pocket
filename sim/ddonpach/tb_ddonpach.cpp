@@ -6,7 +6,7 @@
 //          [--trace file] [--trace-count N] [--trace-data-only] [--ss-measure]
 //          [--prog file --replay N] [--wav file] [--ymz-log file] [--ymz-trace file]
 //          [--oki-log file] [--oki-samples prefix] [--z80-log file]
-//          [--press list]
+//          [--press list] [--rapid N] [--inputs-log]
 //          [--anz-file analogizer.bin] [--anz-raw] [--anz-pad snes|nes|db15]
 //          [--anz-cont HEX,HEX]
 //          [--state-save F FILE | --state-load FILE [--load-at F] [--resave FILE]]
@@ -91,6 +91,15 @@
 // Player Start". "Pause" (the harness's own, not MAME's) holds the board's
 // pause, as the Pocket's menu does. An input pressed for frames A-B is set at the end of frame A
 // (where MAME's notifier sets it) and let go at the end of frame B + 1.
+//
+// In tb_pocket, --press also takes the Pocket's own keys, "K1 R", "K2 Select"
+// (K1/K2 and Up, Down, Left, Right, A, B, X, Y, L, R, Select, Start: the
+// bits of cont_key): with any of them in the plan the players' controls go
+// through the shell's pocket_inputs (key1, key2), as on the Pocket, in
+// place of the board's words, so "K1 Select" is the coin and "K1 Start"
+// start. --rapid N sets the Rapid Shot setting (0 R, 1 X, 2 R and X, 3
+// Off). --inputs-log writes inputs.csv: the board's p1 and p2 at every
+// change, with the frame and the line it changed on.
 //
 // Built with -DANALOGIZER (sim/ddonpach/build.sh --anz, build/obj_anz/), the
 // shell's pocket_analogizer is on the board's raster. --anz-file writes the
@@ -237,7 +246,9 @@ int main(int argc, char** argv) {
     bool bridge = false, br_reset = false, br_menu = false;
     int br_period = 75;
     long br_short = -1;
-    struct Press { int from, to, port, bit; };     // port 0 p1, 1 p2, 2 coin, 3 start, 4 service, 5 pause
+    struct Press { int from, to, port, bit; };     // port 0 p1, 1 p2, 2 coin, 3 start, 4 service, 5 pause, 6 key1, 7 key2
+    int rapid_set = 0;
+    bool inputs_log = false, use_keys = false;
     std::vector<Press> presses;
     auto parse_presses = [&](const char* list) -> bool {
         static const struct { const char* name; int port, bit; } fields[] = {
@@ -251,6 +262,15 @@ int main(int argc, char** argv) {
             {"1 Player Start", 3, 0}, {"2 Players Start", 3, 1},
             {"Service Mode", 4, 0},
             {"Pause", 5, 0},                    // the Pocket's menu open; not MAME's
+#ifdef POCKET_MEM
+            // the Pocket's keys, cont_key's bits (through pocket_inputs)
+            {"K1 Up", 6, 0}, {"K1 Down", 6, 1}, {"K1 Left", 6, 2}, {"K1 Right", 6, 3},
+            {"K1 A", 6, 4}, {"K1 B", 6, 5}, {"K1 X", 6, 6}, {"K1 Y", 6, 7},
+            {"K1 L", 6, 8}, {"K1 R", 6, 9}, {"K1 Select", 6, 14}, {"K1 Start", 6, 15},
+            {"K2 Up", 7, 0}, {"K2 Down", 7, 1}, {"K2 Left", 7, 2}, {"K2 Right", 7, 3},
+            {"K2 A", 7, 4}, {"K2 B", 7, 5}, {"K2 X", 7, 6}, {"K2 Y", 7, 7},
+            {"K2 L", 7, 8}, {"K2 R", 7, 9}, {"K2 Select", 7, 14}, {"K2 Start", 7, 15},
+#endif
         };
         std::string s = list;
         size_t p = 0;
@@ -264,7 +284,10 @@ int main(int argc, char** argv) {
             std::string name = item.substr(used);
             bool found = false;
             for (auto& f : fields)
-                if (name == f.name) { presses.push_back({a, b, f.port, f.bit}); found = true; }
+                if (name == f.name) {
+                    presses.push_back({a, b, f.port, f.bit}); found = true;
+                    if (f.port >= 6) use_keys = true;
+                }
             if (!found) { fprintf(stderr, "--press: no input called %s\n", name.c_str()); return false; }
         }
         return true;
@@ -307,6 +330,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--press") && i + 1 < argc) {
             if (!parse_presses(argv[++i])) return 2;
         }
+        else if (!strcmp(argv[i], "--rapid") && i + 1 < argc)       rapid_set = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--inputs-log"))                   inputs_log = true;
         else {
             std::string s = argv[i];
             size_t p = 0;
@@ -360,6 +385,12 @@ int main(int argc, char** argv) {
     t->game = game;
     t->rst = 1; t->rst_cpu = 1; t->rst_vid = 1; t->rom_loaded = 0;
     t->p1 = 0; t->p2 = 0; t->coin = 0; t->start = 0; t->service = 0; t->pause = 0;
+#ifdef POCKET_MEM
+    t->keys = use_keys; t->key1 = 0; t->key2 = 0; t->rapid = rapid_set & 3;
+    FILE* in_log = inputs_log ? fopen((outdir + "/inputs.csv").c_str(), "w") : nullptr;
+    if (in_log) fprintf(in_log, "frame,line,p1,p2\n");
+    int in_p1_prev = -1, in_p2_prev = -1;
+#endif
     t->dsw = 0xfffb;
     t->ss_rst = 1; t->ss_save = 0; t->ss_go = 0; t->ss_rd = 0; t->ss_wr = 0; t->ss_addr = 0; t->ss_di = 0;
     t->clk = 0; t->clk_cpu = 0; t->clk_vid = 0;
@@ -627,11 +658,14 @@ int main(int argc, char** argv) {
     bool plan_on = !load_path;
     auto apply_inputs = [&](int fr) {          // the inputs for frame fr, just begun
         if (presses.empty()) return;
-        uint8_t in[6] = {0, 0, 0, 0, 0, 0};
+        uint16_t in[8] = {0, 0, 0, 0, 0, 0, 0, 0};
         if (plan_on)
             for (auto& pr : presses)
                 if (fr - 1 >= pr.from && fr - 1 <= pr.to) in[pr.port] |= 1u << pr.bit;
         t->p1 = in[0]; t->p2 = in[1]; t->coin = in[2]; t->start = in[3]; t->service = in[4];
+#ifdef POCKET_MEM
+        t->key1 = in[6]; t->key2 = in[7];
+#endif
         if (replay < 0) t->pause = in[5];
     };
     auto crc_add = [](uint32_t c, const uint8_t* q, size_t n) {
@@ -1126,6 +1160,13 @@ int main(int argc, char** argv) {
             }
         }
 
+#ifdef POCKET_MEM
+        // ---- the board's input words, at each clk_cpu edge (--inputs-log)
+        if (in_log && cpu_rose && (t->dbg_p1 != in_p1_prev || t->dbg_p2 != in_p2_prev)) {
+            in_p1_prev = t->dbg_p1; in_p2_prev = t->dbg_p2;
+            fprintf(in_log, "%d,%d,%02x,%02x\n", frame, (int)t->dbg_vpos, in_p1_prev, in_p2_prev);
+        }
+#endif
         // ---- the 68000's bus, at each clk_cpu edge
         if (cpu_rose) {
             bool as = t->dbg_as;
@@ -1428,6 +1469,9 @@ int main(int argc, char** argv) {
 
     if (trace) fclose(trace);
     if (after) fclose(after);
+#ifdef POCKET_MEM
+    if (in_log) fclose(in_log);
+#endif
     if (br || save_path || load_path)
         fprintf(stderr, "state: window words %u; the slowest bus word %u clocks, the slowest EEPROM word %u "
                 "(the engine allows 11 of its 13)%s\n", w_words, w_slow_bus, w_slow_ee,

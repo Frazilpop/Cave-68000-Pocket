@@ -82,6 +82,7 @@ if [ "$pocket" = 1 ]; then
     -CFLAGS "-O2 -DPOCKET_MEM -I$PWD/$obj/bridge" -LDFLAGS "$PWD/$obj/bridge/Vbridge__ALL.a" "$@" \
     rtl/mem/*.sv rtl/top/cave68000_mem.sv \
     pocket/src/fpga/core/pocket_psram_rows.sv pocket/src/fpga/core/pocket_sram.sv \
+    pocket/src/fpga/core/pocket_inputs.sv \
     sim/models/sdram_model.sv sim/models/psram_model.sv sim/models/sram_model.sv \
     sim/ddonpach/cave68000_psim.sv sim/ddonpach/tb_ddonpach.cpp
 else

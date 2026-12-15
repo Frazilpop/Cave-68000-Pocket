@@ -34,6 +34,22 @@
                 ]
             },
             {
+                "name": "Rapid Shot",
+                "id": 17,
+                "type": "list",
+                "enabled": true,
+                "persist": true,
+                "address": "0xF100001C",
+                "defaultval": 0,
+                "mask": "0xFFFFFFFC",
+                "options": [
+                    { "value": 0, "name": "R" },
+                    { "value": 1, "name": "X" },
+                    { "value": 2, "name": "R and X" },
+                    { "value": 3, "name": "Off" }
+                ]
+            },
+            {
                 "name": "Diagnostic overlay",
                 "id": 14,
                 "type": "check",
