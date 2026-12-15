@@ -4,8 +4,9 @@
 // The board is saved at a clean point in vertical blank and loaded into a
 // running board, and from the clock each lets go the two are the same.
 //
-// THE CLEAN POINT. When vblank rises, the 68000 is let run to the 013's
-// swap (its register 0x08, written in the vblank handler); if the draw
+// THE CLEAN POINT. When vblank rises, the 68000 is let run to the sprite
+// page's swap (the 013's register 0x08, written in the vblank handler; on
+// Air Gallet and Sailor Moon the vblank rise itself); if the draw
 // before the swap had finished (swap_clean), no 68000 write landed in the
 // bank that draw read since it began (bank_dirty) and no coin or service
 // pulse runs, the 68000 is parked at its next instruction boundary, before
@@ -159,7 +160,7 @@ module cave68000_state #(
     output reg          ss_settle,        // one clock: the settle point S
 
     // ---- the sprites
-    input  wire         swap,             // Main's swap (the 013's register 0x08)
+    input  wire         swap,             // Main's swap (the 013's register 0x08, or vblank's rise)
     input  wire         swap_clean,       // the draw before it had finished
     input  wire         fb_idle,          // no draw, no clear, no frame buffer write
     input  wire         write_page,
@@ -722,7 +723,10 @@ module cave68000_state #(
             end
 
         E_SEEK:
-            if (vbl_rise) st <= E_ARM;
+            // (Air Gallet's and Sailor Moon's swap is the rise itself)
+            if (vbl_rise && swap && BITSTREAM == 16'd2) begin
+                ss_park68 <= 1'b1; retry <= 1'b0; cnt <= '0; st <= E_QUAL;
+            end else if (vbl_rise) st <= E_ARM;
 
         E_ARM:
             // the swap: park at once (the game rewrites the bank soon after),

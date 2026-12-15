@@ -1178,6 +1178,13 @@ module Main(
   // (sailormn_startup), and a sound command holds the 68000 for 50 us
   // (sound_cmd_w's spin_until_time, to let the Z80 answer). IRQ cause bit 2
   // reads 0 for 2000 us from the vblank IRQ (agallet_vblank_irq).
+  //
+  // The sprite page swaps once a frame, at the vblank IRQ, where MAME's
+  // sprite013 takes its list (get_sprite_info in vblank_start); a write to
+  // the bank register (0x08) only sets the bank the next draw reads. Air
+  // Gallet with fire held writes it two or three times a frame, anywhere in
+  // the frame, and a swap on each write put the page still being cleared
+  // and drawn on screen: its intro's panels flickered.
   wire        gameIsSailormn = (io_gameIndex == 4'd9) | (io_gameIndex == 4'd10);
   wire        smRead  = gameIsSailormn & _cpu_io_as & _cpu_io_rw;
   wire        smWrite = gameIsSailormn & _cpu_io_as & ~_cpu_io_rw;
@@ -1215,7 +1222,6 @@ module Main(
     cpuByteAddr[23:3] == 21'h140000};
   wire        smVideoRegsSelect = gameIsSailormn & cpuByteAddr[23:7] == 17'h17000;
   wire        smSpriteRegsWrite = smVideoRegsSelect & cpuByteAddr[6:4] == 3'h0 & writeStrobe;
-  wire        smSpriteSwap      = smVideoRegsSelect & cpuByteAddr[6:0] == 7'h08 & writeStrobe;
   wire        smIrqCauseSelect  = smVideoRegsSelect & cpuByteAddr[6:3] == 4'h0;
   wire        smFlagsSelect     = smVideoRegsSelect & cpuByteAddr[6:0] == 7'h6C;
   wire        smSoundSelect     = smVideoRegsSelect & cpuByteAddr[6:0] == 7'h6E;
@@ -5666,7 +5672,7 @@ module Main(
         ? {2'b01, cpuByteAddr[18:0]}
         : {2'b00, _cpu_io_addr[18:0], 1'b0};
   assign io_spriteFrameBufferSwap =
-    gameIsSailormn ? smSpriteSwap | vblankForcedSpriteSwap
+    gameIsSailormn ? videoVBlankRising & ~io_ss_freeze
       : gameIsPwrInst2 ? videoVBlankRising
       : gameIsMazinger ? videoVBlankRising
       : gameIsUopoko ? _GEN_209 | _GEN_203 | _GEN_160 : _GEN_203 | _GEN_160;

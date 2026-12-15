@@ -1197,8 +1197,8 @@ module cave68000 (
   // the sprite processor idle and no frame buffer write left – so the page
   // going on screen is whole; drawn_* are the sprite registers each draw
   // started with (the bank it read and its offsets and flips), which a load
-  // draws the page on screen from again. The swap is Main's write strobe, a
-  // clk_cpu clock (three of clk), and its clear has begun by its second, so
+  // draws the page on screen from again. The swap is Main's write strobe (or
+  // its vblank rise), a clk_cpu clock (three of clk), and its clear has begun by its second, so
   // swap_clean is taken on its first.
   reg       swap_clean, swapPrev;
   reg [1:0] drawn_bank;
