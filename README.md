@@ -105,6 +105,16 @@ Settings** there are four options:
 - **Screen Rotation** – Upright, Tate (left) or Tate (right). Tate shows the vertical games full size with the Pocket on its side.
 - **Diagnostic overlay** – probably best to ignore this
 
+## Memories and Sleep
+
+This core supports **Memories** (save states) and **Sleep**. Save a Memory
+from the Pocket's menu or with a quick save, and load it to carry on from that
+exact moment.
+
+- A Memory belongs to the game it was saved in. Loading another game's Memory, even a different version of the same game, is refused.
+- A Memory also brings back the game's saved settings and scores as they were when it was made, so anything you've changed in Test Mode since will be lost when you load it.
+- Some games can't save in their first few seconds after starting. If you try, the Memory fails and the game carries on.
+
 ## Analogizer
 
 The core supports RndMnkIII's [Analogizer](https://github.com/RndMnkIII/Analogizer),

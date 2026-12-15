@@ -221,6 +221,25 @@ Pocket's menu, too), `--wav` writes the sound, and `--prog` / `--replay` are
 what `replay_cave_dumps.py` uses. The top of `tb_ddonpach.cpp` lists every
 option.
 
+### Save states
+
+```sh
+tools/pocket/state_test.sh ddonpach 2800 --resave --press "400-405:Coin 1,2000-2005:1 Player Start"
+tools/pocket/state_test.sh donpachi 400 --resave --pocket
+```
+
+One run saves a state from the given frame and plays on; a fresh run loads
+the file at its frame 30 and plays on too. From the clock each lets go, both
+write a line a frame (the picture's CRC and the sound's over every clock),
+and the script checks that every line matches. `--resave` also reads the
+state back before the load lets go and checks it is the file written, bar
+the frame number. `--pocket` runs both on the Pocket's memories. The
+`--after N` sets how many frames both runs play on (300 by default),
+`--load-at F` the loaded run's frame. It takes every set the harness plays,
+Air Gallet and Sailor Moon included. The harness's own options are
+`--state-save`, `--state-load`, `--resave`, `--save2` (a second save some
+frames on, to compare two runs' states) and `--after`.
+
 ### The sound
 
 ```sh

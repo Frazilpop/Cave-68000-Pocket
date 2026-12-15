@@ -16,10 +16,15 @@ These land in `third_party/`, pinned in `deps.lock`, and are never committed.
 
 ### fx68k – GPL-3.0-only
 `deps.lock` pins `jtfpga/fx68k`, which is ijor's code repackaged for jtframe –
-`hdl/fx68k.sv` is identical apart from line endings. Synthesis takes `hdl/`,
-simulation takes its `hdl/verilator/` variant. The bootstrap symlinks
-`microrom.mem` and `nanorom.mem` into the repo root, where fx68k loads them
-from.
+`hdl/fx68k.sv` is identical apart from line endings. One local patch,
+`tools/patches/fx68k-state.patch` (from Great 1000 Miles Rally's core, made
+against the same revision), is applied by the bootstrap: ports for save
+states, which stop the 68000 at an instruction boundary and read and load its
+status register and internal state (the board saves and restores the other
+registers by running code on it). Synthesis and simulation both take the patched `hdl/`; the
+simulation compiles a copy with the nanocode struct packed, which Verilator
+needs. The bootstrap symlinks `microrom.mem` and `nanorom.mem` into the repo
+root, where fx68k loads them from.
 
 ### analogue-pocket-utils – MIT
 © 2022 Adam Gastineau. `data_loader.sv`, `sound_i2s.sv` and `sync_fifo.sv`
