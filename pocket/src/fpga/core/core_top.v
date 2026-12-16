@@ -431,7 +431,9 @@ wire [31:0] ss_bridge_rd;
 //                      below) and the D-pad (inputs) both follow it.
 //   0xF100001C [1:0]   Rapid Shot: which key is rapid shot (pocket_inputs):
 //                      0 R, 1 X, 2 R and X, 3 Off. On X, X is no longer
-//                      button 3.
+//                      button 3, except in the beat 'em ups (game ids 6
+//                      and 10), where X is always button 3 and R rapid
+//                      shot on all but Off.
 //   0xF1000020 [0]     Volume (pocket_volume): 0 MAME, the board's mix as
 //                      MAME has it; 1 Balanced, a gain a game before the
 //                      mix's clamp, each near DoDonPachi's loudness.
@@ -710,7 +712,8 @@ localparam [15:0] DSW = 16'hfffb;
 // pocket_inputs makes the board's words from them: A, B, X, Y buttons 1-4,
 // Select the coin, Start start, the D-pad turned for Tate, and rapid shot on
 // the key the Rapid Shot setting gives (R by default), toggled once a frame
-// at the end of vblank.
+// at the end of vblank. In the beat 'em ups, which play with button 3, X
+// stays button 3 and R is rapid shot unless the setting is Off.
 //
 // In Tate the Pocket is held on its side, so the D-pad is turned to the
 // game's directions: with the Pocket turned left (anticlockwise) its right
@@ -1312,7 +1315,7 @@ synch_3 s_vb_cpu   (.i(vblank_b), .o(vb_cpu), .clk(clk_cpu), .rise(), .fall());
 // the players' controls into the board's words (inputs, above)
 pocket_inputs inputs (
     .clk (clk_cpu), .k1 (k1), .k2 (k2), .rot (rot_in), .rapid (rapid_cpu),
-    .vb (vb_cpu),
+    .game (game), .vb (vb_cpu),
     .p1 (in_p1), .p2 (in_p2), .coin (in_coin), .start (in_start)
 );
 

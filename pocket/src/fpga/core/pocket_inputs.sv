@@ -27,6 +27,10 @@
 //   1  X (key[6]); X is then no longer button 3
 //   2  R and X, either; X is no longer button 3
 //   3  Off: R does nothing, X is button 3
+// The beat 'em ups play with button 3 (game ids 6, Gaia Crusaders and Thunder
+// Heroes, and 10, Sailor Moon), so there X is always button 3 and R is rapid
+// shot at every setting but Off. The shooters keep the setting as it is, even
+// those with a button 3 in their input test (Guwange's goes unused).
 //
 // rot turns player 1's D-pad to the game's directions in Tate (0 as it is,
 // 1 Tate (left), 2 Tate (right)); core_top says when it applies.
@@ -38,6 +42,7 @@ module pocket_inputs (
     input  wire [15:0] k1, k2,        // the players' controls, on clk
     input  wire [1:0]  rot,           // player 1's D-pad turn
     input  wire [1:0]  rapid,         // the Rapid Shot setting, on clk
+    input  wire [3:0]  game,          // CaveGameConfig's index, on clk
     input  wire        vb,            // the board's vblank, on clk
     output wire [7:0]  p1, p2,
     output wire [1:0]  coin, start
@@ -51,8 +56,11 @@ module pocket_inputs (
         endcase
     endfunction
 
-    wire on_r = (rapid == 2'd0 || rapid == 2'd2);
-    wire on_x = (rapid == 2'd1 || rapid == 2'd2);
+    reg  beatem = 1'b0;               // a game that plays with button 3
+    always @(posedge clk) beatem <= (game == 4'd6 || game == 4'd10);
+
+    wire on_r = beatem ? (rapid != 2'd3) : (rapid == 2'd0 || rapid == 2'd2);
+    wire on_x = !beatem && (rapid == 2'd1 || rapid == 2'd2);
 
     //                    {p2, p1}: each player's rapid key held
     wire [1:0] rk = {k2[9] & on_r | k2[6] & on_x,
