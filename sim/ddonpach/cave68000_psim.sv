@@ -136,7 +136,7 @@ module cave68000_psim #(
   wire [7:0] k_p1, k_p2;
   wire [1:0] k_coin, k_start;
   pocket_inputs inputs (
-    .clk (clk_cpu), .k1 (key1), .k2 (key2), .rot (2'd0), .rapid (rapid), .game (game), .vb (vb_s[2]),
+    .clk (clk_cpu), .rst (rst_cpu), .k1_in (key1), .k2_in (key2), .rot (2'd0), .rapid (rapid), .game (game), .vb (vb_s[2]),
     .p1 (k_p1), .p2 (k_p2), .coin (k_coin), .start (k_start)
   );
   wire [7:0] b_p1    = keys ? k_p1    : p1;

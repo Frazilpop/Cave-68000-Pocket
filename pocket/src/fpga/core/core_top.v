@@ -1314,7 +1314,7 @@ synch_3 s_vb_cpu   (.i(vblank_b), .o(vb_cpu), .clk(clk_cpu), .rise(), .fall());
 
 // the players' controls into the board's words (inputs, above)
 pocket_inputs inputs (
-    .clk (clk_cpu), .k1 (k1), .k2 (k2), .rot (rot_in), .rapid (rapid_cpu),
+    .clk (clk_cpu), .rst (rst_cpu), .k1_in (k1), .k2_in (k2), .rot (rot_in), .rapid (rapid_cpu),
     .game (game), .vb (vb_cpu),
     .p1 (in_p1), .p2 (in_p2), .coin (in_coin), .start (in_start)
 );

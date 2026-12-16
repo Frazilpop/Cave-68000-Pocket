@@ -34,12 +34,21 @@
 //
 // rot turns player 1's D-pad to the game's directions in Tate (0 as it is,
 // 1 Tate (left), 2 Tate (right)); core_top says when it applies.
+//
+// A key reaches the board only once it has been seen up since the board's
+// reset. A Dock's controller can report a key down as a core starts, and
+// Thunder Heroes reads its buttons at power-on: one held then picks a hidden
+// mode (button 1 its test menu, 2 a fight, 3 stage select, 4 a demo), and
+// with a controller on in the Dock the game stopped on a screen of tiles,
+// with no music, and started with it unplugged (seen 16 Dec 2026). A key
+// held through a launch, or a reset, now does nothing until it is let go.
 
 `default_nettype none
 
 module pocket_inputs (
     input  wire        clk,
-    input  wire [15:0] k1, k2,        // the players' controls, on clk
+    input  wire        rst,           // the board's reset, on clk
+    input  wire [15:0] k1_in, k2_in,  // the players' controls, on clk
     input  wire [1:0]  rot,           // player 1's D-pad turn
     input  wire [1:0]  rapid,         // the Rapid Shot setting, on clk
     input  wire [3:0]  game,          // CaveGameConfig's index, on clk
@@ -55,6 +64,15 @@ module pocket_inputs (
         default: dpad_turn = d;
         endcase
     endfunction
+
+    // each key let through once it has been seen up since the reset
+    reg  [15:0] up1 = 16'd0, up2 = 16'd0;
+    always @(posedge clk) begin
+        up1 <= rst ? 16'd0 : up1 | ~k1_in;
+        up2 <= rst ? 16'd0 : up2 | ~k2_in;
+    end
+    wire [15:0] k1 = k1_in & up1;
+    wire [15:0] k2 = k2_in & up2;
 
     reg  beatem = 1'b0;               // a game that plays with button 3
     always @(posedge clk) beatem <= (game == 4'd6 || game == 4'd10);

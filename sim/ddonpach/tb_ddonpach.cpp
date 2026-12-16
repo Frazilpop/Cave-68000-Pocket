@@ -97,7 +97,8 @@
 // bits of cont_key): with any of them in the plan the players' controls go
 // through the shell's pocket_inputs (key1, key2), as on the Pocket, in
 // place of the board's words, so "K1 Select" is the coin and "K1 Start"
-// start. --rapid N sets the Rapid Shot setting (0 R, 1 X, 2 R and X, 3
+// start; a key pressed from frame 0 is down from power-on, through the
+// board's reset. --rapid N sets the Rapid Shot setting (0 R, 1 X, 2 R and X, 3
 // Off). --inputs-log writes inputs.csv: the board's p1 and p2 at every
 // change, with the frame and the line it changed on. --volume N sets the
 // Volume setting (0 MAME, 1 Balanced: the shell's pocket_volume gain for the
@@ -392,6 +393,11 @@ int main(int argc, char** argv) {
     t->p1 = 0; t->p2 = 0; t->coin = 0; t->start = 0; t->service = 0; t->pause = 0;
 #ifdef POCKET_MEM
     t->keys = use_keys; t->key1 = 0; t->key2 = 0; t->rapid = rapid_set & 3;
+    // a key from frame 0 is down from power-on, as a controller's key held
+    // through a launch is (pocket_inputs lets it through only once let go)
+    if (!load_path)
+        for (auto& pr : presses)
+            if (pr.from <= 0 && pr.port >= 6) (pr.port == 6 ? t->key1 : t->key2) |= 1u << pr.bit;
     t->volume = volume_set & 1;
     FILE* in_log = inputs_log ? fopen((outdir + "/inputs.csv").c_str(), "w") : nullptr;
     if (in_log) fprintf(in_log, "frame,line,p1,p2\n");
