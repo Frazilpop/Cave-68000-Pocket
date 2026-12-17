@@ -51,7 +51,7 @@
             },
             {
                 "name": "Volume",
-                "id": 18,
+                "id": 20,
                 "type": "list",
                 "enabled": true,
                 "persist": true,
@@ -59,8 +59,8 @@
                 "defaultval": 0,
                 "mask": "0xFFFFFFFE",
                 "options": [
-                    { "value": 0, "name": "MAME" },
-                    { "value": 1, "name": "Balanced" }
+                    { "value": 0, "name": "Balanced" },
+                    { "value": 1, "name": "Original" }
                 ]
             },
             {

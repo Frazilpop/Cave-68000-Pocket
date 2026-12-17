@@ -434,9 +434,11 @@ wire [31:0] ss_bridge_rd;
 //                      button 3, except in the beat 'em ups (game ids 6
 //                      and 10), where X is always button 3 and R rapid
 //                      shot on all but Off.
-//   0xF1000020 [0]     Volume (pocket_volume): 0 MAME, the board's mix as
-//                      MAME has it; 1 Balanced, a gain a game before the
-//                      mix's clamp, each near DoDonPachi's loudness.
+//   0xF1000020 [0]     Volume (pocket_volume): 0 Balanced, a gain a game
+//                      before the mix's clamp, each near DoDonPachi's
+//                      loudness; 1 Original, the board's mix as MAME has it.
+//                      APF writes a setting at launch only once it has been
+//                      changed, so the register starts at the default, 0.
 
 reg  [3:0]  game_74  = 4'd0;
 wire        osnotify_inmenu;                //   APF's menu open (core_bridge_cmd, clk_74a)

@@ -101,8 +101,9 @@
 // board's reset. --rapid N sets the Rapid Shot setting (0 R, 1 X, 2 R and X, 3
 // Off). --inputs-log writes inputs.csv: the board's p1 and p2 at every
 // change, with the frame and the line it changed on. --volume N sets the
-// Volume setting (0 MAME, 1 Balanced: the shell's pocket_volume gain for the
-// game into the board's mix); --pocket builds only, as --rapid. --gain N
+// Volume setting (0 Balanced, the shell's pocket_volume gain for the game into
+// the board's mix; 1 Original, MAME's levels, the default here so that the
+// sound compares with MAME's); --pocket builds only, as --rapid. --gain N
 // gives the board harness's mix a gain of its own (1024 = 1.0, the default).
 //
 // Built with -DANALOGIZER (sim/ddonpach/build.sh --anz, build/obj_anz/), the
@@ -251,7 +252,7 @@ int main(int argc, char** argv) {
     int br_period = 75;
     long br_short = -1;
     struct Press { int from, to, port, bit; };     // port 0 p1, 1 p2, 2 coin, 3 start, 4 service, 5 pause, 6 key1, 7 key2
-    int rapid_set = 0, volume_set = 0, gain_set = 1024;
+    int rapid_set = 0, volume_set = 1, gain_set = 1024;
     bool inputs_log = false, use_keys = false;
     std::vector<Press> presses;
     auto parse_presses = [&](const char* list) -> bool {

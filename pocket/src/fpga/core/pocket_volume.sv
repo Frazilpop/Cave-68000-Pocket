@@ -5,13 +5,13 @@
 // Volume setting and the game. One module so that the simulation
 // (sim/ddonpach --pocket, --volume) runs the same table the Pocket does.
 //
-//   volume 0  MAME: 1.0 for every game, the arcade's levels as MAME mixes
+//   volume 0  Balanced, the default: a gain a game (its family: the clones
+//             share it) that brings each near DoDonPachi's loudness, measured
+//             as BS.1770 integrated loudness over MAME's attract and a few
+//             minutes of play. Taken before the mix's clamp, so a game turned
+//             down loses its clipping too.
+//   volume 1  Original: 1.0 for every game, the arcade's levels as MAME mixes
 //             them (the board's sound exactly as without the gain)
-//   volume 1  Balanced: a gain a game (its family: the clones share it) that
-//             brings each near DoDonPachi's loudness, measured as BS.1770
-//             integrated loudness over MAME's attract and a few minutes of
-//             play. Taken before the mix's clamp, so a game turned down
-//             loses its clipping too.
 //
 // The gain beside each in decibels. Dangun Feveron, the quietest by far,
 // comes up only as far as its loudest sample allows (MAME's peak 16,490), so
@@ -23,7 +23,7 @@
 module pocket_volume (
     input  wire        clk,
     input  wire [3:0]  game,          // CaveGameConfig's index
-    input  wire        volume,        // the setting: 0 MAME, 1 Balanced
+    input  wire        volume,        // the setting: 0 Balanced, 1 Original
     output reg  [11:0] gain = 12'd1024
 );
     reg [11:0] balanced;
@@ -41,7 +41,7 @@ module pocket_volume (
         default: balanced = 12'd1024;
         endcase
     end
-    always @(posedge clk) gain <= volume ? balanced : 12'd1024;
+    always @(posedge clk) gain <= volume ? 12'd1024 : balanced;
 endmodule
 
 `default_nettype wire
