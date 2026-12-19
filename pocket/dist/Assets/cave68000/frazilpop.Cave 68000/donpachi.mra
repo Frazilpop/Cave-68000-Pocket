@@ -1,0 +1,23 @@
+<misterromdescription>
+	<name>DonPachi (US)</name>
+	<setname>donpachi</setname>
+	<year>1995</year>
+	<manufacturer>Cave (Atlus license)</manufacturer>
+	<mameversion>0289</mameversion>
+	<!-- donpachi.rom, 0xcc0080 bytes; the md5 is the finished file's -->
+	<rom index="0" zip="donpachi.zip" md5="cb5c7f31a4488a62f3e007dbfdd1c229">
+		<interleave output="16">
+			<part name="prgu.u29" crc="89c36802" map="12"/>
+		</interleave>
+		<part name="eeprom-donpachi.u10" crc="315fb546"/>
+		<part name="atdp.u33" crc="d749de00"/>
+		<part name="atdp.u32" crc="0d89fcca"/>
+		<part name="atdp.u33" crc="d749de00"/>
+		<part name="atdp.u33" crc="d749de00" offset="0x100000" length="0x100000"/>
+		<part name="atdp.u54" crc="6bda6b66"/>
+		<part name="atdp.u57" crc="0a0e72b9"/>
+		<part name="text.u58" crc="5dba06e7"/>
+		<part name="atdp.u44" crc="7189e953"/>
+		<part name="atdp.u45" crc="6984173f"/>
+	</rom>
+</misterromdescription>

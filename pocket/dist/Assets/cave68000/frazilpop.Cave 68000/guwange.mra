@@ -1,0 +1,31 @@
+<misterromdescription>
+	<name>Guwange (Japan, 1999 6/24 Master Ver 16:55)</name>
+	<setname>guwange</setname>
+	<year>1999</year>
+	<manufacturer>Cave (Atlus license)</manufacturer>
+	<mameversion>0289</mameversion>
+	<!-- guwange.rom, 0x3500080 bytes; the md5 is the finished file's -->
+	<rom index="0" zip="guwange.zip" md5="36e10b0cacc14b8d8b05323c2452b6b1">
+		<interleave output="16">
+			<part name="gu-u0127.bin" crc="f86b5293" map="01"/>
+			<part name="gu-u0129.bin" crc="6c0e3b93" map="10"/>
+		</interleave>
+		<part name="eeprom-guwange.bin" crc="c3174959"/>
+		<part name="u0462.bin" crc="b3d75691"/>
+		<part name="u101.bin" crc="0369491f"/>
+		<part name="u10102.bin" crc="e28d6855"/>
+		<part name="u10103.bin" crc="0fe91b8e"/>
+		<interleave output="16">
+			<part name="u083.bin" crc="adc4b9c4" map="01"/>
+			<part name="u082.bin" crc="3d75876c" map="10"/>
+		</interleave>
+		<interleave output="16">
+			<part name="u086.bin" crc="188e4f81" map="01"/>
+			<part name="u085.bin" crc="a7d5659e" map="10"/>
+		</interleave>
+		<interleave output="16">
+			<part name="u086.bin" crc="188e4f81" map="01"/>
+			<part name="u085.bin" crc="a7d5659e" map="10"/>
+		</interleave>
+	</rom>
+</misterromdescription>

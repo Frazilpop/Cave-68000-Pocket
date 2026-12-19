@@ -1,0 +1,22 @@
+<misterromdescription>
+	<name>Thunder Heroes (set 1)</name>
+	<setname>theroes</setname>
+	<year>2001</year>
+	<manufacturer>Primetek Investments</manufacturer>
+	<mameversion>0289</mameversion>
+	<!-- theroes.rom, 0x2100000 bytes; the md5 is the finished file's -->
+	<rom index="0" zip="theroes.zip" md5="c4e38ef29e1874f5d361c38a590b3600">
+		<interleave output="16">
+			<part name="t-hero-epm1.u0127" crc="09db7195" map="01"/>
+			<part name="t-hero-epm0.u0129" crc="2d4e3310" map="10"/>
+		</interleave>
+		<part name="crvsaders-snd1.u0447" crc="92770a52"/>
+		<part name="crvsaders-snd2.u0454" crc="329ae1cf"/>
+		<part name="t-hero-snd3.u0455" crc="52b0b2c0"/>
+		<part name="t-hero-bg1.u0999" crc="47b0fb40"/>
+		<part name="t-hero-bg2.u0995" crc="b16237a1"/>
+		<part name="t-hero-bg3.u0998" crc="08eb5604"/>
+		<part name="t-hero-obj1.u0736" crc="35090f7c"/>
+		<part name="t-hero-obj2.u0738" crc="71605108"/>
+	</rom>
+</misterromdescription>

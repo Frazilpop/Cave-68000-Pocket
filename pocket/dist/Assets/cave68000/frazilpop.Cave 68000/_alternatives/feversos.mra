@@ -1,0 +1,20 @@
+<misterromdescription>
+	<name>Fever SOS (World, 98/09/25 VER)</name>
+	<setname>feversos</setname>
+	<year>1998</year>
+	<manufacturer>Cave (Nihon System license)</manufacturer>
+	<mameversion>0289</mameversion>
+	<!-- feversos.rom, 0x1100080 bytes; the md5 is the finished file's -->
+	<rom index="0" zip="feversos.zip" md5="a9428d11761a46fdf7901aeff2dbdc33">
+		<interleave output="16">
+			<part name="cv01-u34.sos" crc="24ef3ce6" map="01"/>
+			<part name="cv01-u33.sos" crc="64ff73fd" map="10"/>
+		</interleave>
+		<part name="eeprom-feversos.bin" crc="d80303aa"/>
+		<part name="cv01-u19.bin" crc="5f5514da"/>
+		<part name="cv01-u50.bin" crc="7a344417"/>
+		<part name="cv01-u49.bin" crc="d21cdda7"/>
+		<part name="cv01-u25.bin" crc="a6f6a95d"/>
+		<part name="cv01-u26.bin" crc="32edb62a"/>
+	</rom>
+</misterromdescription>

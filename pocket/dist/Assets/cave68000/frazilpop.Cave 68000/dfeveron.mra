@@ -1,0 +1,20 @@
+<misterromdescription>
+	<name>Dangun Feveron (Japan, 98/09/17 VER.)</name>
+	<setname>dfeveron</setname>
+	<year>1998</year>
+	<manufacturer>Cave (Nihon System license)</manufacturer>
+	<mameversion>0289</mameversion>
+	<!-- dfeveron.rom, 0x1100080 bytes; the md5 is the finished file's -->
+	<rom index="0" zip="feversos.zip" md5="b448207de4fd805c7b667e78aabdee5b">
+		<interleave output="16">
+			<part name="cv01-u34.bin" crc="be87f19d" map="01"/>
+			<part name="cv01-u33.bin" crc="e53a7db3" map="10"/>
+		</interleave>
+		<part name="eeprom-dfeveron.bin" crc="c3174959"/>
+		<part name="cv01-u19.bin" crc="5f5514da"/>
+		<part name="cv01-u50.bin" crc="7a344417"/>
+		<part name="cv01-u49.bin" crc="d21cdda7"/>
+		<part name="cv01-u25.bin" crc="a6f6a95d"/>
+		<part name="cv01-u26.bin" crc="32edb62a"/>
+	</rom>
+</misterromdescription>

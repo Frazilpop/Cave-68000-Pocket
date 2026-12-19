@@ -1,0 +1,22 @@
+<misterromdescription>
+	<name>Gaia Crusaders</name>
+	<setname>gaia</setname>
+	<year>1999</year>
+	<manufacturer>Noise Factory</manufacturer>
+	<mameversion>0289</mameversion>
+	<!-- gaia.rom, 0x2100000 bytes; the md5 is the finished file's -->
+	<rom index="0" zip="gaia.zip" md5="15a8bdd185ba57aeca73942e816699d6">
+		<interleave output="16">
+			<part name="prg1.127" crc="47b904b2" map="01"/>
+			<part name="prg2.128" crc="469b7794" map="10"/>
+		</interleave>
+		<part name="snd1.447" crc="92770a52"/>
+		<part name="snd2.454" crc="329ae1cf"/>
+		<part name="snd3.455" crc="4048d64e"/>
+		<part name="bg1.989" crc="013a693d"/>
+		<part name="bg2.995" crc="783cc62f"/>
+		<part name="bg3.998" crc="bcd61d1c"/>
+		<part name="obj1.736" crc="f4f84e5d"/>
+		<part name="obj2.738" crc="15c2a9ce"/>
+	</rom>
+</misterromdescription>
