@@ -54,6 +54,16 @@ module cave68000_psim #(
   output wire [31:0] psram_violations,
   output wire [31:0] sram_violations,     // the Z80 build's SRAM (0 on the others)
 
+`ifdef APF_VIDEO
+  // the Pocket's video bus (build.sh --video): the shell's pocket_video, and
+  // release 1.2.0's on the same raster
+  input  wire        clk_pix,            // 7 MHz, rising with clk_vid
+  input  wire [1:0]  rot,                // the Screen Rotation setting
+  input  wire        underscan,          // Underscan (Docked), past its gate
+  output wire [23:0] apf_rgb, ref_rgb,
+  output wire        apf_de, apf_hs, apf_vs, ref_de, ref_hs, ref_vs,
+`endif
+
   output wire        ce_pix, hs, vs, hblank, vblank, de,
   output wire [7:0]  r, g, b,
   output wire [15:0] snd,
@@ -290,6 +300,27 @@ module cave68000_psim #(
   assign xram_dout = 16'd0;
   assign psram_ready = &ps_ready;
   assign sram_violations = 32'd0;
+`endif
+
+`ifdef APF_VIDEO
+  // ------------------------------------------------------ the video bus
+  pocket_video video (
+    .clk (clk_vid), .rst (rst_vid), .ce_pix (ce_pix),
+    .hs (hs), .vs (vs), .hblank (hblank), .vblank (vblank), .r (r), .g (g), .b (b),
+    .game (game), .rot (rot), .underscan (underscan), .clk_vid (clk_pix),
+    .video_rgb (apf_rgb), .video_de (apf_de), .video_hs (apf_hs), .video_vs (apf_vs), .video_skip ()
+  );
+  // 1.2.0's scaler mode, as its core_top chose it
+  wire [2:0] ref_slot = (game == 4'd6) ? 3'd2 :
+                        (game == 4'd4 || game == 4'd10) ? 3'd0 :
+                        (rot == 2'd1) ? 3'd0 :
+                        (rot == 2'd2) ? 3'd3 : 3'd1;
+  pocket_video_ref video_ref (
+    .clk (clk_vid), .ce_pix (ce_pix),
+    .hs (hs), .vs (vs), .hblank (hblank), .vblank (vblank), .r (r), .g (g), .b (b),
+    .slot (ref_slot), .clk_vid (clk_pix),
+    .video_rgb (ref_rgb), .video_de (ref_de), .video_hs (ref_hs), .video_vs (ref_vs), .video_skip ()
+  );
 `endif
 
   // ------------------------------------------------------------- probes

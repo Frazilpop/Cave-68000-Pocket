@@ -9,6 +9,7 @@
 //          [--press list] [--rapid N] [--inputs-log] [--volume N] [--gain N]
 //          [--anz-file analogizer.bin] [--anz-raw] [--anz-pad snes|nes|db15]
 //          [--anz-cont HEX,HEX]
+//          [--underscan list] [--rotation N] [--pix-phase N] [--reset-at F]
 //          [--state-save F FILE | --state-load FILE [--load-at F] [--resave FILE]]
 //          [--after N]
 //
@@ -125,6 +126,22 @@
 // the harness prints the word pocket_analogizer took and the clocks on which
 // the pins, the Analogizer off, differed from the template's tie-offs.
 //
+// Built with -DAPF_VIDEO (sim/ddonpach/build.sh --pocket [--z80] --video), the
+// shell's pocket_video drives the Pocket's video bus from the board's raster
+// and release 1.2.0's stands beside it. Underscan (Docked) is on from line 100
+// of frame A to line 100 of frame B for each A-B of --underscan ("20-40,60-80"),
+// so it always changes in the middle of a picture. --rotation N is Screen
+// Rotation, --pix-phase N (0-3) which of clk_vid's four edges the 7 MHz clock
+// rises on, --reset-at F resets the board for 64 clocks on line 100 of frame F.
+// Every 7 MHz clock is checked: a frame without the border is 1.2.0's to the
+// bit; one with it is 322 x 241, the picture inside 1.2.0's dot for dot and
+// the rest black, on slot 4 (or 5, for 224 lines); in both the syncs are
+// 1.2.0's, HS two clocks or more clear of DE, and the bus black outside DE but
+// for the slot word. The frame that begins at power-on or a reset has no VS
+// before it, so its size is not checked, only that it is 1.2.0's. The last
+// frame with the border goes to underscan.ppm, and a failure makes the exit
+// status 1.
+//
 // --ss-measure writes ssm.csv, what the save states' clean point rests on:
 // a line at each sprite draw's start for the interval since the draw before
 // it – the bank that draw read and the 68000's writes into it before the
@@ -237,6 +254,79 @@ static void unpack_image(std::vector<uint8_t>& rom, int game) {
     }
 }
 
+#ifdef APF_VIDEO
+// The Pocket's video bus, a clock at a time, beside release 1.2.0's
+struct ApfVideo {
+    typedef std::vector<std::vector<uint32_t>> Pic;
+    bool wide = false;
+    int high = 240, top = 1, slot_on = 4, slot_off = 0;
+    bool whole = false;                // the frame under way began at a VS with nothing cut since
+    bool on = false;                   // it should have the border
+    bool cut = false;                  // the board is in reset
+    Pic pic, ref, last;
+    std::vector<uint32_t> line, rline;
+    bool de_d = false, rde_d = false;
+    int since_hs = 99, since_de = 99, hs_n = 0;
+    long clocks = 0, plain = 0, bordered = 0, skipped = 0, lit = 0, bad = 0;
+    void fail(int frame, const char* what, long a = 0, long b = 0) {
+        if (bad++ < 20) fprintf(stderr, "video: frame %d: %s (%ld, %ld)\n", frame, what, a, b);
+    }
+    void end(int frame) {
+        if (!whole) { skipped++; return; }
+        const int w = on ? 322 : 320, h = on ? 241 : high, dx = on ? 1 : 0, dy = on ? top : 0;
+        if ((int)pic.size() != h) return fail(frame, "lines in the frame, expected", pic.size(), h);
+        if ((int)ref.size() != high) return fail(frame, "lines in 1.2.0's frame, expected", ref.size(), high);
+        if (hs_n != 272) fail(frame, "HS pulses, expected", hs_n, 272);
+        for (int y = 0; y < h; y++) {
+            if ((int)pic[y].size() != w) return fail(frame, "dots in line", pic[y].size(), y);
+            for (int x = 0; x < w; x++) {
+                const int px = x - dx, py = y - dy;
+                const bool in = px >= 0 && px < 320 && py >= 0 && py < high;
+                if (pic[y][x] != (in ? ref[py][px] : 0)) return fail(frame, "dot differs at", x, y);
+                if (in && pic[y][x]) lit++;
+            }
+        }
+        (on ? bordered : plain)++;
+        if (on) last = pic;
+    }
+    void step(uint32_t rgb, bool de, bool hs, bool vs, uint32_t rrgb, bool rde, bool rhs, bool rvs,
+              bool underscan, int frame) {
+        clocks++;
+        if (hs != rhs || vs != rvs) fail(frame, "the syncs are not 1.2.0's", hs, vs);
+        if (vs) {
+            end(frame);
+            pic.clear(); ref.clear(); line.clear(); rline.clear();
+            whole = true; hs_n = 0;
+            on = wide && underscan;
+        }
+        if (!cut && !on && (rgb != rrgb || de != rde)) fail(frame, "the bus is not 1.2.0's", rgb, rrgb);
+        since_hs = hs ? 0 : since_hs + 1;
+        since_de = de ? 0 : since_de + 1;
+        hs_n += hs;
+        if (whole && (hs || (de && !de_d)) && since_hs < 2 && since_de < 2) fail(frame, "HS against DE", since_hs, since_de);
+        if (whole && !de && rgb != (de_d ? (uint32_t)(on ? slot_on : slot_off) << 13 : 0u))
+            fail(frame, "the bus outside DE", rgb, de_d);
+        if (de) line.push_back(rgb);
+        else if (de_d) { pic.push_back(line); line.clear(); }
+        if (rde) rline.push_back(rrgb);
+        else if (rde_d) { ref.push_back(rline); rline.clear(); }
+        de_d = de; rde_d = rde;
+    }
+    bool report(const std::string& dir) {
+        if (!last.empty()) {
+            FILE* f = fopen((dir + "/underscan.ppm").c_str(), "wb");
+            fprintf(f, "P6\n322 241\n255\n");
+            for (auto& l : last)
+                for (uint32_t c : l) { fputc(c >> 16, f); fputc(c >> 8 & 255, f); fputc(c & 255, f); }
+            fclose(f);
+        }
+        fprintf(stderr, "video: %ld clocks; %ld frames as 1.2.0's, %ld with the border, %ld cut short; "
+                "%ld dots lit; %ld failures: %s\n", clocks, plain, bordered, skipped, lit, bad, bad ? "FAIL" : "PASS");
+        return bad == 0;
+    }
+};
+#endif
+
 int main(int argc, char** argv) {
     if (argc < 5) {
         fprintf(stderr, "usage: %s set.rom game frames outdir [dumps] [--rom-lat N] [--spr-lat N] [--fb-lat N]"
@@ -267,6 +357,10 @@ int main(int argc, char** argv) {
     bool anz_raw = false;
     std::string anz_pad;
     unsigned anz_cont1 = 0, anz_cont2 = 0;
+#endif
+#ifdef APF_VIDEO
+    std::vector<std::pair<int, int>> usc_plan;
+    int rot_set = 0, pix_phase = 0, reset_at = -1;
 #endif
     const char* save_path = nullptr;
     const char* load_path = nullptr;
@@ -346,6 +440,20 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--anz-pad") && i + 1 < argc)     anz_pad = argv[++i];
         else if (!strcmp(argv[i], "--anz-cont") && i + 1 < argc)
             sscanf(argv[++i], "%x,%x", &anz_cont1, &anz_cont2);
+#endif
+#ifdef APF_VIDEO
+        else if (!strcmp(argv[i], "--underscan") && i + 1 < argc) {
+            const char* q = argv[++i];
+            int a, b, used;
+            while (sscanf(q, "%d-%d%n", &a, &b, &used) == 2) {
+                usc_plan.push_back({a, b});
+                q += used;
+                if (*q == ',') q++;
+            }
+        }
+        else if (!strcmp(argv[i], "--rotation") && i + 1 < argc)    rot_set = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--pix-phase") && i + 1 < argc)   pix_phase = atoi(argv[++i]) & 3;
+        else if (!strcmp(argv[i], "--reset-at") && i + 1 < argc)    reset_at = atoi(argv[++i]);
 #endif
         else if (!strcmp(argv[i], "--state-save") && i + 2 < argc) { save_frame = atoi(argv[++i]); save_path = argv[++i]; }
         else if (!strcmp(argv[i], "--state-load") && i + 1 < argc) load_path = argv[++i];
@@ -436,6 +544,11 @@ int main(int argc, char** argv) {
     t->dsw = 0xfffb;
     t->ss_rst = 1; t->ss_save = 0; t->ss_go = 0; t->ss_rd = 0; t->ss_wr = 0; t->ss_addr = 0; t->ss_di = 0;
     t->clk = 0; t->clk_cpu = 0; t->clk_vid = 0;
+#ifdef APF_VIDEO
+    t->clk_pix = 0; t->rot = rot_set; t->underscan = 0;
+    int pix_n = 0;
+    bool pix_rose = false;
+#endif
     t->eval();
 #ifdef POCKET_MEM
     {
@@ -471,6 +584,13 @@ int main(int argc, char** argv) {
             vacc -= 192;
             t->clk_vid = !t->clk_vid;
             if (t->clk_vid) vid_rose = true;
+#ifdef APF_VIDEO
+            if (t->clk_vid) {                  // one PLL: clk_pix's edges are clk_vid's
+                pix_n = (pix_n + 1) & 3;
+                if (pix_n == pix_phase) { t->clk_pix = 1; pix_rose = true; }
+                if (pix_n == (pix_phase ^ 2)) t->clk_pix = 0;
+            }
+#endif
         }
         t->eval();
     };
@@ -552,6 +672,16 @@ int main(int argc, char** argv) {
     t->rom_loaded = 1;
     for (int i = 0; i < 64; i++) { half(0); half(1); cyc++; }
     t->rst = 0; t->rst_cpu = 0; t->rst_vid = 0; t->ss_rst = 0;
+
+#ifdef APF_VIDEO
+    ApfVideo av;
+    av.wide = game == 4 || game == 6 || game == 10;
+    av.high = game == 6 ? 224 : 240;
+    av.top  = game == 6 ? 8 : 1;
+    av.slot_on  = game == 6 ? 5 : 4;
+    av.slot_off = game == 6 ? 2 : av.wide || rot_set == 1 ? 0 : rot_set == 2 ? 3 : 1;
+    int av_reset = 0;
+#endif
 
     // ------------------------------------------------------------- video
     std::vector<uint8_t> img(320 * 240 * 3, 0);
@@ -1382,6 +1512,19 @@ int main(int argc, char** argv) {
         }
 #endif
 
+#ifdef APF_VIDEO
+        // ---- the Pocket's video bus, at each clk_pix edge
+        if (pix_rose) {
+            pix_rose = false;
+            av.step(t->apf_rgb, t->apf_de, t->apf_hs, t->apf_vs, t->ref_rgb, t->ref_de, t->ref_hs, t->ref_vs,
+                    t->underscan, frame);
+        }
+        if (av_reset > 0 && --av_reset == 0) {
+            t->rst = t->rst_cpu = t->rst_vid = 0;
+            av.cut = av.on = false;            // plain from here to the next vsync
+        }
+#endif
+
         // ---- video capture, at each clk_vid edge
         if (vid_rose && t->ce_pix) {
             int hb = t->hblank, vb = t->vblank;
@@ -1394,6 +1537,21 @@ int main(int argc, char** argv) {
             }
             if (hb && !prev_hb && !vb) {
                 y++; x = 0;
+#ifdef APF_VIDEO
+                if (y == 100) {
+                    for (auto& u : usc_plan) {
+                        if (frame == u.first)  t->underscan = 1;
+                        if (frame == u.second) t->underscan = 0;
+                    }
+                    if (frame == reset_at) {
+                        reset_at = -1;
+                        t->rst = t->rst_cpu = t->rst_vid = 1;
+                        av_reset = 64 * 3;
+                        av.whole = false;
+                        av.cut = true;
+                    }
+                }
+#endif
             }
             if (vb && !prev_vb) {
                 if (trace) fprintf(trace, "# frame %d\n", frame);
@@ -1579,7 +1737,11 @@ int main(int argc, char** argv) {
         fprintf(stderr, loaded_frame < 0 ? "the loader never finished\n" : "ran out of frames\n");
         return 1;
     }
+    bool ok = true;
+#ifdef APF_VIDEO
+    ok = av.report(outdir);
+#endif
     t->final();
     delete t;
-    return 0;
+    return ok ? 0 : 1;
 }

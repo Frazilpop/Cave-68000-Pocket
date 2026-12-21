@@ -15,6 +15,10 @@
 # --anz (last, with none of the others) builds the reference with the shell's
 # pocket_analogizer and RndMnkIII's module (pocket/src/fpga/analogizer/) on
 # the board's raster, into build/obj_anz/: tb_ddonpach's --anz-* options.
+# --video (after --pocket and --z80) puts the shell's pocket_video on the
+# board's raster, with release 1.2.0's beside it as the reference (git show,
+# the module renamed), into build/obj_pocket_video/ (build/obj_pocket_z80_video/):
+# tb_pocket then checks the Pocket's video bus, clock by clock (--underscan).
 # With --pocket it is build/obj_pocket/
 # tb_pocket: the board behind its Pocket adapters (rtl/top/cave68000_mem.sv)
 # on the shell's own memory servants and models of the parts
@@ -35,6 +39,8 @@ pocket=0 oki=0 z80=0
 if [ "${1:-}" = "--pocket" ]; then pocket=1; shift; fi
 if [ "${1:-}" = "--oki" ]; then oki=1; shift; fi
 if [ "${1:-}" = "--z80" ]; then z80=1; shift; fi
+video=0
+if [ "${1:-}" = "--video" ]; then video=1; shift; fi
 anz=0
 if [ "${1:-}" = "--anz" ]; then anz=1; shift; fi
 mkdir -p build/tmp build/fx68k
@@ -64,6 +70,12 @@ if [ "$anz" = 1 ]; then
     $(ls pocket/src/fpga/analogizer/*.v pocket/src/fpga/analogizer/*.sv | grep -v -e scandoubler.v -e serlatch_gc.v)
     build/tmp/scandoubler_sim.v build/tmp/serlatch_gc_sim.v)
 fi
+if [ "$video" = 1 ]; then
+  git show v1.2.0:pocket/src/fpga/core/pocket_video.sv |
+    sed 's/^module pocket_video /module pocket_video_ref /' > build/tmp/pocket_video_ref.sv
+  common+=(+define+APF_VIDEO -CFLAGS -DAPF_VIDEO
+    pocket/src/fpga/core/pocket_video.sv build/tmp/pocket_video_ref.sv)
+fi
 bridge_model() {
   verilator --cc --build -j 0 -O2 --x-assign fast --x-initial 0 \
     -Wno-fatal -Wno-lint -Wno-style --prefix Vbridge --top-module pocket_state -Mdir "$1/bridge" \
@@ -75,6 +87,7 @@ if [ "$pocket" = 1 ]; then
   obj=${OBJ:-build/obj_pocket}
   [ "$oki" = 1 ] && obj=${OBJ:-build/obj_pocket_oki}
   [ "$z80" = 1 ] && obj=${OBJ:-build/obj_pocket_z80}
+  [ "$video" = 1 ] && obj=${OBJ:-${obj}_video}
   mkdir -p "$obj"
   bridge_model "$obj"
   verilator "${common[@]}" \

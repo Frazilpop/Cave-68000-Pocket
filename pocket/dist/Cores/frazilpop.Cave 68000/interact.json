@@ -64,6 +64,18 @@
                 ]
             },
             {
+                "name": "Underscan (Docked)",
+                "id": 19,
+                "type": "check",
+                "enabled": true,
+                "persist": true,
+                "address": "0xF1000024",
+                "defaultval": 0,
+                "value": "0x1",
+                "value_off": "0x0",
+                "mask": "0xFFFFFFFE"
+            },
+            {
                 "name": "Diagnostic overlay",
                 "id": 14,
                 "type": "check",

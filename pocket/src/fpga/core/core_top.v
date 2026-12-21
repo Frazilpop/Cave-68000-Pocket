@@ -439,6 +439,14 @@ wire [31:0] ss_bridge_rd;
 //                      loudness; 1 Original, the board's mix as MAME has it.
 //                      APF writes a setting at launch only once it has been
 //                      changed, so the register starts at the default, 0.
+//   0xF1000024 [0]     Underscan (Docked), for CRTs through the Analogue DAC:
+//                      a thin black border round the wide games' picture
+//                      (pocket_video, which takes it at the next frame); the
+//                      vertical games ignore it. It acts only with player 1
+//                      something other than the Pocket's own controls
+//                      (cont1_key[31:28] not 1), so in the Dock: APF tells a
+//                      core nothing of the Dock, and the Pocket's own screen
+//                      would resample the bordered frame and blur it.
 
 reg  [3:0]  game_74  = 4'd0;
 wire        osnotify_inmenu;                //   APF's menu open (core_bridge_cmd, clk_74a)
@@ -449,6 +457,7 @@ reg         diag_74  = 1'b0;
 reg  [1:0]  rot_74   = 2'd0;
 reg  [1:0]  rapid_74 = 2'd0;
 reg         vol_74   = 1'b0;
+reg         usc_74   = 1'b0;
 reg  [16:0] hrst_cnt = 17'd0;               //   1 ms at 74.25 MHz = 74,250
 wire        hrst_74  = (hrst_cnt != 17'd0);
 
@@ -472,6 +481,7 @@ always @(posedge clk_74a) begin
         32'hF1000018: rot_74   <= bridge_wr_data[1:0];
         32'hF100001C: rapid_74 <= bridge_wr_data[1:0];
         32'hF1000020: vol_74   <= bridge_wr_data[0];
+        32'hF1000024: usc_74   <= bridge_wr_data[0];
         default: ;
         endcase
     end
@@ -488,6 +498,7 @@ always @(posedge clk_74a) begin
     32'hF1000018: bridge_rd_data <= {30'd0, rot_74};
     32'hF100001C: bridge_rd_data <= {30'd0, rapid_74};
     32'hF1000020: bridge_rd_data <= {31'd0, vol_74};
+    32'hF1000024: bridge_rd_data <= {31'd0, usc_74};
     32'hF8??????: bridge_rd_data <= cmd_bridge_rd_data;
     default:      bridge_rd_data <= 32'd0;
     endcase
@@ -1462,26 +1473,23 @@ wire [7:0] pb = anz_pocket_off ? 8'd0 : mb;
 
 // ================================================================== video
 //
-// The scaler mode by game (video.json): 0 the board's 320 x 240 as it is,
-// for Uo Poko and Sailor Moon; 1 the same turned for the vertical games
-// (DoDonPachi, DonPachi, ESP Ra.De., Guwange, Fever SOS, Air Gallet); 2 the
-// 320 x 224 picture of Gaia Crusaders and Thunder Heroes. Screen Rotation
-// takes the vertical games to 0 for Tate (left) and 3, the picture turned
-// half round, for Tate (right).
+// pocket_video picks the scaler mode (video.json) by game, Screen Rotation and
+// Underscan (Docked), and draws that setting's border. The gate on player 1's
+// controls comes before the setting crosses clocks.
+wire       usc_dock_74 = usc_74 & (cont1_key[31:28] != 4'h1);   // docked only
 wire [3:0] game_v;
 wire [1:0] rot_v;
+wire       usc_v;
 pocket_sync_bus #(.W(4)) s_game_v (.clk (clk_vid), .d (game), .q (game_v));
 pocket_sync_bus #(.W(2)) s_rot_v  (.clk (clk_vid), .d (rot_74), .q (rot_v));
-wire [2:0] scaler_slot = (game_v == 4'd6) ? 3'd2 :
-                         (game_v == 4'd4 || game_v == 4'd10) ? 3'd0 :
-                         (rot_v == 2'd1) ? 3'd0 :
-                         (rot_v == 2'd2) ? 3'd3 : 3'd1;
+pocket_sync_bus #(.W(1)) s_usc_v  (.clk (clk_vid), .d (usc_dock_74), .q (usc_v));
 
 assign video_rgb_clock    = clk_pix;
 assign video_rgb_clock_90 = clk_pix90;
 
 pocket_video u_video (
     .clk       (clk_vid),
+    .rst       (rst_vid),
     .ce_pix    (ce_pix),
     .hs        (hs),
     .vs        (vs),
@@ -1490,7 +1498,9 @@ pocket_video u_video (
     .r         (pr),
     .g         (pg),
     .b         (pb),
-    .slot      (scaler_slot),
+    .game      (game_v),
+    .rot       (rot_v),
+    .underscan (usc_v),
     .clk_vid   (clk_pix),
     .video_rgb (video_rgb),
     .video_de  (video_de),
