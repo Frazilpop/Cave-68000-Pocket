@@ -20,7 +20,8 @@ and Sailor Moon (game ids 9 and 10, the Z80 board) had no MRA upstream: their
 images follow the same order with the sound CPU's program after the EEPROM
 (below), and CaveGameConfig's entries for them are this file's. One file per
 set, no gaps, the size the regions add up to. The Pocket loads the file at
-bridge address 0 and the shell writes byte n to SDRAM byte n.
+bridge address 0 and the shell writes byte n to SDRAM byte n (Air Gallet's
+and Sailor Moon's graphics apart, below).
 
 Byte order within a region is the MRA's, which is how the board reads it:
   program   MAME's region order – even byte = the 68000 word's high byte
@@ -42,16 +43,25 @@ Byte order within a region is the MRA's, which is how the board reads it:
             z80       the sound CPU's 512 KB ROM as it is
             oki0/1    the two OKIs' 2 MB regions as MAME has them (Sailor
                       Moon's second, 512 KB, there four times: ROM_RELOAD)
-            layer2    6-bit tiles: MAME keeps four bits a pixel in the first
-                      half of the region and two in the second, unpacked at
-                      start-up (sailormn_unpack_tiles); the image holds them
-                      as 8x8 tiles in the 8bpp layout the layer processor
-                      already decodes, a pixel v as {v[5:4], 00, v[3:0]}
-                      (its 6bpp format keeps bits 7:6 and 3:0). That is
-                      MAME's first-half bytes interleaved with its unpacked
-                      second-half bytes shifted, see board_6bpp().
-            sprites   the files as they are; Sailor Moon's decrypted as
-                      MAME does at start-up (sailormn_decrypt_cb)
+            layer2    6-bit tiles: MAME keeps four bits a pixel in one ROM,
+                      the first half of the region, and two in another,
+                      unpacked at start-up into the second half
+                      (sailormn_unpack_tiles). The image holds the two ROMs
+                      as they are, side by side: each 16-bit word {d, p}, p
+                      the four-bit ROM's byte, d the two-bit ROM's, the same
+                      d in both words of a pair (file_6bpp()). The shell's
+                      loader makes the tiles of it as it writes SDRAM: the
+                      8bpp layout the layer processor already decodes, a
+                      pixel v as {v[5:4], 00, v[3:0]} (board_6bpp())
+            sprites   the files as they are; Sailor Moon's still encrypted:
+                      the loader moves each word where MAME's
+                      sailormn_decrypt_cb would (decrypt_sailormn_sprites())
+            marker    the word at 0x080000, in the program region's zeros, is
+                      1 (Air Gallet) or 2 (Sailor Moon): the loader unpacks
+                      only a file that has it and writes it as zero. Files
+                      made before 1.2.2 hold the graphics as SDRAM does, with
+                      a zero there, and still load as they are. to_sdram()
+                      is what the loader makes of either kind
   sprites   the files as they are – ddonpach's are NOT word-swapped the way
             MAME's ROM_LOAD16_WORD_SWAP leaves its region; esprade's and
             guwange's pairs are byte-interleaved (file A on even bytes, file
@@ -302,7 +312,8 @@ def _sailormn(prog, eeprom):
 
 # What MAME does to a region at start-up (init_agallet, init_sailormn), by
 # game id: the 6-bit layer's two-bit half unpacked, Sailor Moon's sprites
-# decrypted. build_regions() applies these, then board_form().
+# decrypted. The image leaves these to the shell's loader; to_sdram() applies
+# them, then BOARD_FORM, to say what it writes to SDRAM.
 def unpack_6bpp(rgn):
     """sailormn_unpack_tiles: the two-bit pairs in the region's third quarter
     spread over its second half, one pair in the low two bits of a nibble."""
@@ -364,6 +375,51 @@ def board_6bpp(rgn):
 
 
 BOARD_FORM = {9: {"layer2": board_6bpp}, 10: {"layer2": board_6bpp}}
+
+
+def file_6bpp(rgn):
+    """The 6-bit layer's two ROMs, as loaded (the first half the four-bit
+    ROM, the third quarter the two-bit one), as the image holds them: word w
+    is {the two-bit ROM's byte w // 2, the four-bit ROM's byte w}."""
+    n = len(rgn)
+    half, quarter = n // 2, n // 4
+    out = bytearray(n)
+    out[0::2] = rgn[:half]
+    out[1::4] = rgn[half:half + quarter]
+    out[3::4] = rgn[half:half + quarter]
+    return out
+
+
+# The regions the image holds in a form of its own, which the loader turns
+# into BOARD_FORM's (MAME_INIT's regions are left as loaded), and the marker
+# word that says so, by game id.
+FILE_FORM = {9: {"layer2": file_6bpp}, 10: {"layer2": file_6bpp}}
+MARK_AT = 0x080000
+MARK = {9: 1, 10: 2}
+
+
+def to_sdram(setname, img):
+    """What the shell's loader writes to SDRAM from a set's image: the image
+    itself, but for Air Gallet's and Sailor Moon's files with the marker,
+    whose graphics are put as MAME leaves them at start-up, in the board's
+    form, and the marker as zero."""
+    game = SETS[setname]["game"]
+    if game not in MARK or img[MARK_AT:MARK_AT + 2] != MARK[game].to_bytes(2, "little"):
+        return img
+    out = bytearray(img)
+    for rname, off, size in layout(setname):
+        rgn = img[off:off + size]
+        if rname == "layer2":
+            half, quarter = size // 2, size // 4
+            raw = bytearray(size)
+            raw[:half] = rgn[0::2]
+            raw[half:half + quarter] = rgn[1::4]
+            rgn = board_6bpp(unpack_6bpp(raw))
+        elif rname in MAME_INIT.get(game, {}):
+            rgn = MAME_INIT[game][rname](rgn)
+        out[off:off + size] = rgn
+    out[MARK_AT:MARK_AT + 2] = b"\0\0"
+    return bytes(out)
 
 
 def _set(parent, game, regions):
@@ -551,14 +607,18 @@ def build_regions(setname, index, log=print):
             else:
                 raise AssertionError(kind)
             log(f"    {rname:<8} {off:#09x} {kind} {name:<20} {crc:08x} <- {where}")
-        init = MAME_INIT.get(spec["game"], {}).get(rname)
-        if init:
-            buf = init(buf)
-            log(f"    {rname:<8} as MAME leaves it at start-up ({init.__name__})")
-        form = BOARD_FORM.get(spec["game"], {}).get(rname)
-        if form:
-            buf = form(buf)
-            log(f"    {rname:<8} in the board's form ({form.__name__})")
+        if spec["game"] in FILE_FORM:
+            form = FILE_FORM[spec["game"]].get(rname)
+            if form:
+                buf = form(buf)
+                log(f"    {rname:<8} in the file's form ({form.__name__}), unpacked as it loads")
+            elif rname in MAME_INIT.get(spec["game"], {}):
+                log(f"    {rname:<8} as loaded, made MAME's at start-up as it loads")
+        else:
+            form = BOARD_FORM.get(spec["game"], {}).get(rname)
+            if form:
+                buf = form(buf)
+                log(f"    {rname:<8} in the board's form ({form.__name__})")
         out[rname] = bytes(buf)
     return out
 
@@ -587,6 +647,11 @@ def build_image(setname, regions):
         if len(data) != size:
             raise SystemExit(f"{rname} is {len(data):#x}, not {size:#x}")
         img[off:off + size] = data
+    game = SETS[setname]["game"]
+    if game in MARK:
+        if any(img[MARK_AT:0x200000]):
+            raise SystemExit(f"{setname}: the marker's place is not zero")
+        img[MARK_AT:MARK_AT + 2] = MARK[game].to_bytes(2, "little")
     return bytes(img)
 
 

@@ -777,8 +777,18 @@ wire [SDR_AW:1]   dl_addr;
 wire [15:0]       dl_data;
 wire              rom_loaded;
 wire              ldr_overflow;
+wire              ldr_rd_req, ldr_rd_ack;
+wire [SDR_AW:1]   ldr_rd_addr;
+wire [63:0]       ldr_rd_dout;
 
-pocket_rom_loader #(.SDR_AW(SDR_AW)) u_loader (
+// UNPACK: Air Gallet's and Sailor Moon's files with the chips as they are
+// (pocket_rom_loader); it reads Sailor Moon's sprites back on port NP before
+// rom_loaded rises, the read-back check's only after.
+pocket_rom_loader #(.SDR_AW(SDR_AW)
+`ifdef CAVE_Z80
+    , .UNPACK(1'b1)
+`endif
+) u_loader (
     .clk_74a             (clk_74a),
     .bridge_wr           (bridge_wr),
     .bridge_endian_little(bridge_endian_little),
@@ -795,6 +805,11 @@ pocket_rom_loader #(.SDR_AW(SDR_AW)) u_loader (
     .wr_din              (ldr_wr_din),
     .wr_be               (ldr_wr_be),
     .wr_ack              (ldr_wr_ack),
+
+    .rd_req              (ldr_rd_req),
+    .rd_addr             (ldr_rd_addr),
+    .rd_ack              (ldr_rd_ack),
+    .rd_dout             (ldr_rd_dout),
 
     .dl_wr               (dl_wr),
     .dl_addr             (dl_addr),
@@ -882,8 +897,10 @@ cave_sdram #(
 
     // NOBODY READS SDRAM UNTIL THE ROM IS IN IT: readers running during the
     // download starve the loader's writes. Requesters hold req until
-    // acknowledged, so masking here parks them until rom_loaded rises.
-    .p_req     (rom_loaded ? rom_req : {NPS{1'b0}}),
+    // acknowledged, so masking here parks them until rom_loaded rises. The
+    // loader's own read-back (port NP, Sailor Moon's sprites) comes after its
+    // last write.
+    .p_req     (rom_loaded ? rom_req : {rom_req[NP], {NP{1'b0}}}),
     .p_addr    (rom_addr),
     .p_dout    (rom_dout),
     .p_ack     (rom_ack)
@@ -1222,8 +1239,10 @@ reg  [15:0] rw_q    = 16'd0;
 reg         late_q  = 1'b0;
 wire        rb_ack  = rom_ack[NP];
 wire        vb_rise = vb_s[1] & ~vb_s[2];
-assign rom_req[NP]  = rb_req;
-assign rom_addr[NP*SDR_AW +: SDR_AW] = {SDR_AW{1'b0}};
+assign rom_req[NP]  = rom_loaded ? rb_req : ldr_rd_req;
+assign rom_addr[NP*SDR_AW +: SDR_AW] = rom_loaded ? {SDR_AW{1'b0}} : ldr_rd_addr;
+assign ldr_rd_ack  = rom_ack[NP];
+assign ldr_rd_dout = rom_dout[NP*64 +: 64];
 
 integer p;
 always @(posedge clk) begin

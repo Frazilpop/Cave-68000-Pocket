@@ -25,7 +25,11 @@ then compares every region of the .rom image with MAME's:
   * Air Gallet's and Sailor Moon's 6-bit layer – MAME's region as it leaves
     it at start-up (unpacked) is put in the board's form (build_rom's
     board_6bpp) and must equal the slice; their sprites are MAME's
-    (Sailor Moon's decrypted) as they are.
+    (Sailor Moon's decrypted) as they are. Their files come in two kinds:
+    one with the marker word (build_rom's MARK), which is checked as the
+    shell's loader writes it to SDRAM (build_rom's to_sdram), and one made
+    before 1.2.2, which holds the graphics as SDRAM does and is checked as
+    it is.
   * the image must be exactly the regions' total, nothing over.
 
 Exit status 0 only if every set matches.
@@ -139,6 +143,16 @@ def verify(setname, romdir, dumpdir):
         return False, [f"  image is {len(img):#x} bytes, expected {total:#x}"]
     ok = True
     lines = []
+    sdram = build_rom.to_sdram(setname, img)
+    if sdram is not img:
+        lines.append(f"  the file with the marker, checked as the loader writes it to SDRAM")
+        for rname, base, size in table:
+            if rname == "layer2" and img[base + 1:base + size:4] != img[base + 3:base + size:4]:
+                ok = False
+                lines.append(f"  {rname:<8} @{base:#09x}  the two-bit ROM's bytes differ between the words of a pair")
+        img = sdram
+    elif build_rom.SETS[setname]["game"] in build_rom.MARK:
+        lines.append(f"  a file made before 1.2.2 (no marker), checked as it is")
     for rname, base, size in table:
         mame = open(os.path.join(dumpdir, f"{MAME_NAME[rname]}.bin"), "rb").read()
         if rname == "oki1" and len(mame) == 0x300000:

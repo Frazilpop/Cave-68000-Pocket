@@ -1,0 +1,54 @@
+<misterromdescription>
+	<name>Pretty Soldier Sailor Moon (Version 95/03/22, Korea)</name>
+	<setname>sailormnnk</setname>
+	<year>1995</year>
+	<manufacturer>Gazelle (Banpresto license)</manufacturer>
+	<mameversion>0289</mameversion>
+	<!-- sailormnnk.rom, 0x2480080 bytes; the md5 is the finished file's -->
+	<rom index="0" zip="sailormn.zip" md5="8d3c117106d927b9c9b3b3810dbe2caa">
+		<interleave output="16">
+			<part name="smprg.u45" crc="234f1152" map="12"/>
+		</interleave>
+		<part>02</part>
+		<part repeat="0x17ffff">00</part>
+		<interleave output="16">
+			<part name="bpsm.u46" crc="32084e80" map="12"/>
+		</interleave>
+		<part name="sailormn_korea.nv" crc="0e7de398"/>
+		<part name="bpsm945a.u9" crc="438de548"/>
+		<part name="bpsm.u48" crc="498e4ed1"/>
+		<part name="bpsm.u47" crc="0f2901b9"/>
+		<part name="bpsm.u47" crc="0f2901b9"/>
+		<part name="bpsm.u47" crc="0f2901b9"/>
+		<part name="bpsm.u47" crc="0f2901b9"/>
+		<part name="bpsm.u53" crc="b9b15f83"/>
+		<part name="bpsm.u54" crc="8f00679d"/>
+		<interleave output="32">
+			<part name="bpsm.u57" crc="86be7b63" map="0201"/>
+			<part name="bpsm.u65" crc="f60fb7b5" offset="0x0" length="0x100000" map="0010"/>
+			<part name="bpsm.u65" crc="f60fb7b5" offset="0x0" length="0x100000" map="1000"/>
+		</interleave>
+		<interleave output="32">
+			<part name="bpsm.u58" crc="e0bba83b" map="0201"/>
+			<part name="bpsm.u65" crc="f60fb7b5" offset="0x100000" length="0x100000" map="0010"/>
+			<part name="bpsm.u65" crc="f60fb7b5" offset="0x100000" length="0x100000" map="1000"/>
+		</interleave>
+		<interleave output="32">
+			<part name="bpsm.u62" crc="a1e3bfac" map="0201"/>
+			<part name="bpsm.u64" crc="6559d31c" offset="0x0" length="0x100000" map="0010"/>
+			<part name="bpsm.u64" crc="6559d31c" offset="0x0" length="0x100000" map="1000"/>
+		</interleave>
+		<interleave output="32">
+			<part name="bpsm.u61" crc="6a014b52" map="0201"/>
+			<part name="bpsm.u64" crc="6559d31c" offset="0x100000" length="0x100000" map="0010"/>
+			<part name="bpsm.u64" crc="6559d31c" offset="0x100000" length="0x100000" map="1000"/>
+		</interleave>
+		<interleave output="32">
+			<part name="bpsm.u60" crc="992468c0" map="0201"/>
+			<part name="bpsm.u63" crc="d57a56b4" offset="0x100000" length="0x100000" map="0010"/>
+			<part name="bpsm.u63" crc="d57a56b4" offset="0x100000" length="0x100000" map="1000"/>
+		</interleave>
+		<part name="bpsm.u76" crc="a243a5ba"/>
+		<part name="bpsm.u77" crc="5179a4ac"/>
+	</rom>
+</misterromdescription>

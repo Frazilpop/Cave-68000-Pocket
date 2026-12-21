@@ -211,6 +211,32 @@ typedef Vcave68000_sim Top;
 #include <algorithm>
 #include <sys/stat.h>
 
+// Air Gallet's and Sailor Moon's files with the marker word at 0x080000 (1 or 2)
+// hold the chips as they are: what pocket_rom_loader's UNPACK writes to SDRAM
+// from them, word for word, so the harness holds what the card does. A file
+// without the marker is what SDRAM holds already.
+static void unpack_image(std::vector<uint8_t>& rom, int game) {
+    auto w16 = [&](size_t b) { return (uint16_t)(rom[b] | rom[b + 1] << 8); };
+    const uint16_t mark = w16(0x080000);
+    if (!((game == 9 && mark == 1) || (game == 10 && mark == 2))) return;
+    rom[0x080000] = rom[0x080001] = 0;
+    const size_t l2 = game == 9 ? 0xb80080 : 0xc80080, spr = game == 9 ? 0xf80080 : 0x2080080;
+    for (size_t b = l2; b < spr; b += 2) {              // the 6-bit layer: {d, p} -> the board's 8bpp
+        const uint8_t d = rom[b + 1];
+        rom[b + 1] = ((b - l2) & 2) ? (uint8_t)(((d >> 4 & 3) << 6) | ((d >> 6 & 3) << 2))
+                                    : (uint8_t)(((d & 3) << 6) | ((d >> 2 & 3) << 2));
+    }
+    if (game != 10) return;
+    static const int bits[20] = {15, 10, 12, 6, 11, 1, 13, 3, 16, 17, 2, 5, 14, 7, 18, 8, 4, 19, 9, 0};
+    std::vector<uint8_t> src(rom.begin() + spr, rom.begin() + spr + 0x400000);
+    for (size_t a = 0; a < src.size(); a += 2) {        // sailormn_decrypt_cb, a word at a time
+        size_t i = a & ~(size_t)0xfffff;
+        for (int k = 0; k < 20; k++) i |= ((a >> (19 - k)) & 1) << bits[k];
+        i ^= 0x950c4;
+        rom[spr + i] = src[a]; rom[spr + i + 1] = src[a + 1];
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 5) {
         fprintf(stderr, "usage: %s set.rom game frames outdir [dumps] [--rom-lat N] [--spr-lat N] [--fb-lat N]"
@@ -364,6 +390,7 @@ int main(int argc, char** argv) {
     }
     const size_t image_bytes = rom.size();
     rom.resize(64u << 20, 0);
+    unpack_image(rom, game);
     if (prog_path) {
         FILE* f = fopen(prog_path, "rb");
         if (!f) { perror(prog_path); return 1; }
