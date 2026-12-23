@@ -39,9 +39,13 @@ NMK112 banks it in 64 pages of 64 KB and MAME folds pages 48–63 onto
 32–47. Air Gallet's and Sailor Moon's images hold MAME's whole 4 MB
 program region (Sailor Moon's data ROM at 0x200000), then the EEPROM, the
 sound board's Z80 ROM and its two OKIs' samples, then the layers and
-sprites; Sailor Moon's third layer is unpacked from MAME's 4 + 2 bit halves
-into the 8 bpp tiles the layer processor reads, and its sprites are
-decrypted as MAME does at start-up. `--layout` prints each set's layout.
+sprites. Their third layer comes from two ROMs, four bits of each pixel in
+one and two in the other. The image holds the two side by side, and Sailor
+Moon's sprites as they are on the chips, still encrypted. A marker word at
+0x080000 (1 for Air Gallet, 2 for Sailor Moon), where the program region is
+otherwise zero, says so, and the core unpacks the layer and decrypts the
+sprites as it loads the file. Images made before 1.2.1 have that done
+already and no marker, and still load. `--layout` prints each set's layout.
 
 Bytes are in the order the board reads them: the program as MAME's region
 (even byte = the high byte of the 68000's word), the EEPROM, samples and
@@ -81,7 +85,8 @@ Assets/cave68000/common/<rom id>.rom        e.g. Assets/cave68000/common/ddonpac
 Each game's instance JSON, in `Assets/cave68000/frazilpop.Cave 68000/` (the
 other versions' in `_alternatives/` there), points at that file and tells the
 board which game it is. The Pocket loads the file at bridge address 0, and byte *n* of the
-file ends up at SDRAM byte *n*. DonPachi's five instance JSONs also pick
+file ends up at SDRAM byte *n*, apart from the layer and sprites the core
+unpacks for Air Gallet and Sailor Moon. DonPachi's five instance JSONs also pick
 the second bitstream, `donpachi.rbf_r`, which has its two OKI M6295s and the
 NMK112 in place of the YMZ280B, and Air Gallet's and Sailor Moon's pick the
 third, `agallet.rbf_r`, with their Z80 sound board (TV80, a YM2151 and two
@@ -220,6 +225,49 @@ script's format, `--press` takes inputs as above (with `Pause`, the
 Pocket's menu, too), `--wav` writes the sound, and `--prog` / `--replay` are
 what `replay_cave_dumps.py` uses. The top of `tb_ddonpach.cpp` lists every
 option.
+
+In `tb_pocket`, `--press` also takes the Pocket's own keys, `K1` and `K2`
+with `Up`, `Down`, `Left`, `Right`, `A`, `B`, `X`, `Y`, `L`, `R`, `Select`
+or `Start` (`"400-405:K1 Select,600-605:K1 Start"`): with any of them in the
+plan, the controls go through the shell's `pocket_inputs` as on the Pocket,
+and a key pressed from frame 0 is held from power-on, as a controller's key
+held through a launch is. `--rapid N` sets the Rapid Shot setting (0 R, 1 X,
+2 R and X, 3 Off), `--inputs-log` writes `inputs.csv` (the board's player
+inputs at every change, with the frame and line), and `--volume N` sets the
+Volume setting (0 Balanced, 1 Original – MAME's levels and the harness's
+default, so the sound compares with MAME's). `--gain N` gives the board
+harness's mix a gain of its own (1024 is 1.0).
+
+`--video` puts the shell's `pocket_video` on the board's raster, with release
+1.2.0's beside it (from its git tag), and `tb_pocket` then checks the
+Pocket's video bus on every clock:
+
+```sh
+sim/ddonpach/build.sh --pocket --video        # build/obj_pocket_video/tb_pocket
+sim/ddonpach/build.sh --pocket --z80 --video  # build/obj_pocket_z80_video/tb_pocket
+```
+
+`--underscan "20-40,60-80"` turns Underscan (Docked) on between those frames,
+always in the middle of a picture, `--rotation N` sets Screen Rotation
+(0 Upright, 1 Tate (left), 2 Tate (right)), `--pix-phase N` (0–3) picks the
+phase of the pixel clock, and `--reset-at F` resets the board during frame
+*F*. With Underscan off, and always on the vertical games, the bus has to be
+1.2.0's; with it on, the picture has to be the same dot for dot and the
+border black.
+
+### The ROM loader
+
+```sh
+sim/loader/build.sh
+build/obj_loader/tb_loader build/pocket/sailormn.rom old/sailormn.rom
+```
+
+`sim/loader` runs the shell's `pocket_rom_loader` on whole images, with the
+SDRAM controller and a model of the SDRAM behind it. Each pair is an image to
+load and a file of the bytes SDRAM should end up holding (for Air Gallet and
+Sailor Moon an image made before 1.2.1, for any other game the image itself).
+Several pairs load one after another from one power-on. `--plain` builds
+the loader as the other two bitstreams have it, without the unpacking.
 
 ### Save states
 

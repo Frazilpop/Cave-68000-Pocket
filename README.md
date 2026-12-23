@@ -89,7 +89,7 @@ or you can use a tool like Pocket Updater.
 | D-pad | move |
 | A | shot (button 1) |
 | B | bomb (button 2) |
-| X | button 3 |
+| X | button 3, or rapid shot when the Rapid Shot setting is applied |
 | Y | button 4 (Gaia Crusaders and Thunder Heroes) |
 | R | rapid shot – the same as quickly tapping the A button |
 | Select | insert coin |
@@ -98,11 +98,14 @@ or you can use a tool like Pocket Updater.
 Opening the Analogue Pocket menu will pause the game.
 
 This includes usual **Display Mode** and **Controls** entries. Under **Core
-Settings** there are four options:
+Settings** there are seven options:
 
 - **Test Mode** – the arcade cabinet's operator menu, where you can set the difficulty, lives etc. Most of the games keep these settings on the SD card. Note that this is a button on the Cave 68000 and selecting this option is the equivalent of pressing this button.
 - **Reset Game**
 - **Screen Rotation** – Upright, Tate (left) or Tate (right). Tate shows the vertical games full size with the Pocket on its side.
+- **Rapid Shot** – which button fires the rapid shot: R (default), X, both R and X, or Off. In the beat 'em ups – Gaia Crusaders, Thunder Heroes and Sailor Moon where the X is used, this always stays as button 3.
+- **Volume** – Balanced (default) ensures each game plays at around the same volume. Original uses the arcade board's own level, which means some games are louder than others.
+- **Underscan (Docked)** – adds a thin black border so that when outputting on a CRT with overscan (using Analogue DAC and Dock) the HUD is contained within screen's edges. This only applies to Gaia Crusaders, Thunder Heroes, Sailor Moon and Uo Poko, as the vertical games don't need it. Off by default.
 - **Diagnostic overlay** – probably best to ignore this
 
 ## Memories and Sleep
