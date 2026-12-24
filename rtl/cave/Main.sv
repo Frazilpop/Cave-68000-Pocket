@@ -5071,9 +5071,18 @@ module Main(
     .blocked_access (),
     .ssbus   (mainSaveStateOwners[16])
   );
+  // The palette. altsyncram wants no more address bits than its words need
+`ifdef CAVE_PWR
+  localparam PAL_AW = 14;
+`else
+  localparam PAL_AW = 15;
+`endif
+  // Air Gallet and Sailor Moon: the colours are at 408000, 4000 words in
+  wire [14:0] palettePenAddr = gameIsSailormn ? {2'b10, io_gpuMem_paletteRam_addr[12:0]}
+                                              : io_gpuMem_paletteRam_addr;
   CaveSaveStateTrueDualPortRam #(
-    .ADDR_WIDTH_A (15),
-    .ADDR_WIDTH_B (15),
+    .ADDR_WIDTH_A (PAL_AW),
+    .ADDR_WIDTH_B (PAL_AW),
     .DATA_WIDTH_A (16),
     .DATA_WIDTH_B (16),
 `ifdef CAVE_PWR
@@ -5092,15 +5101,13 @@ module Main(
     .restore_enable (io_ss_restore_enable),
     .rd_a    (paletteRam_io_portA_rd),
     .wr_a    (paletteRam_io_portA_wr),
-    .addr_a  (paletteRam_io_portA_addr),
+    .addr_a  (paletteRam_io_portA_addr[PAL_AW-1:0]),
     .mask_a  (mainRam_io_mask),
     .din_a   (_cpu_io_dout),
     .dout_a  (_paletteRam_io_portA_dout),
     .clock_b (io_videoClock),
     .rd_b    (1'b1),
-    // Air Gallet and Sailor Moon: the colours are at 408000, 4000 words in
-    .addr_b  (gameIsSailormn ? {2'b10, io_gpuMem_paletteRam_addr[12:0]}
-                             : io_gpuMem_paletteRam_addr),
+    .addr_b  (palettePenAddr[PAL_AW-1:0]),
     .dout_b  (io_gpuMem_paletteRam_dout),
     .blocked_access (),
     .ssbus   (mainSaveStateOwners[3])
