@@ -67,6 +67,14 @@ set_clock_groups -asynchronous \
     -group [add_to_collection [get_clocks "${pll_core}|*"] [get_clocks {dram_clk_pin}]] \
     -group [get_clocks "${pll_video}|*"]
 
+# 96 -> 32 has its edges aligned, so a register that goes straight across (the
+# freezers' published words into Main) can miss hold by a hair: -0.017 and
+# -0.021 ns at the fast 0 C corner in two fits of three. A margin for the
+# fitter alone; the timing analysis afterwards has the plain figure.
+if {$::quartus(nameofexecutable) == "quartus_fit"} {
+    set_clock_uncertainty -hold -add -from $clk -to $clk_cpu 0.100
+}
+
 # ---------------------------------------------------------------- game id
 # The game id (core_top's s_game96) is set before the board leaves reset and a
 # change resets it again, so it is a constant while the board runs; the board
