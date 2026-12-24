@@ -18,7 +18,8 @@ a dozen lines. What is architecturally determined, and so must agree exactly,
 is compared, in order:
 
   * every WRITE — a write is never speculative;
-  * every READ outside the program ROM (000000-0fffff) — RAM and I/O reads
+  * every READ outside the program ROM (000000-0fffff; Power Instinct 2's
+    000000-1fffff) — RAM and I/O reads
     the program asked for;
   * every read of the vector table (000000-0003ff): the reset vectors, and
     each interrupt's autovector fetch at 000064 (level 1, the only one this
@@ -33,7 +34,7 @@ or took it. The region names are the game's map (cave.cpp), per game.
 import sys
 from collections import Counter
 
-ROM_END = 0x100000
+ROM_END = 0x100000              # (pwrinst2, plegends: 0x200000, main)
 VECTORS_END = 0x000400
 
 
@@ -185,6 +186,31 @@ SAILORMN_MAP = COMMON[:1] + [
     (0xb8006e, 0xb80070, "sound     b8006e (reply r, command w)"),
     (0xb80070, 0xb80080, "videoregs b80070-b8007f"),
 ]
+# Power Instinct 2 and Gogetsuji Legends (pwrinst2_map)
+PWRINST2_MAP = COMMON[:1] + [
+    (0x400000, 0x410000, "work ram  400000-40ffff"),
+    (0x500000, 0x500002, "IN0       500000"),
+    (0x500002, 0x500004, "IN1       500002"),
+    (0x600000, 0x700000, "data rom  600000-6fffff"),
+    (0x700000, 0x700002, "eeprom w  700000"),
+    (0x800000, 0x808000, "layer2    800000-807fff"),
+    (0x880000, 0x888000, "layer0    880000-887fff"),
+    (0x900000, 0x908000, "layer1    900000-907fff"),
+    (0x980000, 0x988000, "layer3    980000-987fff (8x8, mirrored)"),
+    (0xa00000, 0xa10000, "sprites   a00000-a0ffff"),
+    (0xa10000, 0xa20000, "ram       a10000-a1ffff"),
+    (0xa80000, 0xa80008, "irq cause a80000-a80007"),
+    (0xa80008, 0xa80080, "videoregs a80008-a8007f"),
+    (0xb00000, 0xb00006, "layer2 r  b00000-b00005"),
+    (0xb80000, 0xb80006, "layer0 r  b80000-b80005"),
+    (0xc00000, 0xc00006, "layer1 r  c00000-c00005"),
+    (0xc80000, 0xc80006, "layer3 r  c80000-c80005"),
+    (0xd80000, 0xd80002, "snd reply d80000"),
+    (0xe00000, 0xe00002, "sound     e00000"),
+    (0xe80000, 0xe80002, "eeprom r  e80000"),
+    (0xf00000, 0xf05000, "palette   f00000-f04fff"),
+]
+PWRINST2_SETS = ("pwrinst2", "pwrinst2a", "pwrinst2j", "pwrinst2ja", "plegends", "plegendsj")
 MAP_OF = {}
 for sets, m in ((("ddonpach", "ddonpachj"), DDONPACH_MAP),
                 (("esprade", "espradej", "espradejo"), ESPRADE_MAP),
@@ -199,7 +225,8 @@ for sets, m in ((("ddonpach", "ddonpachj"), DDONPACH_MAP),
                 (("sailormn", "sailormne", "sailormnu", "sailormnk", "sailormnt", "sailormnh",
                   "sailormnnj", "sailormnne", "sailormnnu", "sailormnnk", "sailormnnt", "sailormnnh",
                   "sailormnoj", "sailormnoe", "sailormnou", "sailormnok", "sailormnot", "sailormnoh"),
-                 SAILORMN_MAP)):
+                 SAILORMN_MAP),
+                (PWRINST2_SETS, PWRINST2_MAP)):
     MAP_OF.update({s: m for s in sets})
 
 
@@ -213,7 +240,7 @@ def region_for(setname):
             if lo <= a < hi:
                 return name
         if a < ROM_END:
-            return "rom       000400-0fffff"
+            return f"rom       000400-{ROM_END - 1:06x}"
         return f"OTHER     {a & 0xff0000:06x}"
     return region
 
@@ -267,6 +294,9 @@ def diff(core, mame, setname):
 
 def main():
     args = sys.argv[1:]
+    global ROM_END
+    if args and args[-1] in PWRINST2_SETS:
+        ROM_END = 0x200000
     if len(args) == 3 and args[0] == "--census":
         return census(args[1], args[2])
     if len(args) == 3:

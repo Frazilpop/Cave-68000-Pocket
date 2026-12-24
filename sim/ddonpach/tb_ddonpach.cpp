@@ -80,7 +80,8 @@
 // Built with CAVE_Z80 (sim/ddonpach/build.sh --z80), the board plays Air
 // Gallet's and Sailor Moon's Z80 sound board (rtl/cave/SoundZ80.sv), whose
 // ROM's first 16 KB the harness streams past the board before reset as the
-// loader would. --z80-log writes its Z80's accesses in
+// loader would. With CAVE_PWR beside it (--pwr), Power Instinct 2's and
+// Gogetsuji Legends' board: four layers, a YM2203, the ROM's first 32 KB. --z80-log writes its Z80's accesses in
 // tools/mame_cave_z80.lua's format – the I/O ports (Z), the memory at
 // 4000-ffff (M), and the 68000's at b8006c-b8006f (C) – at the time each was
 // made from the sound board's reset (MAME's time 0), the Z80's less the
@@ -171,7 +172,14 @@
 //   --after N            run N frames after the let-go (default 300), writing
 //                        after.txt: a line a frame from the let-go, the frame,
 //                        the picture's CRC and the sound's over every clk_cpu
-//                        clock (snd), so two runs can be compared line by line
+//                        clock (snd), so two runs can be compared line by line.
+//                        sound.txt beside it has the sound's CRC again in
+//                        windows of a frame's 557,056 clk_cpu counted from
+//                        the let-go, not cut at the picture's frames: a wake
+//                        restarts the raster a clock off, which moves
+//                        after.txt's cut and not the sound
+//   --snd-changes FILE   every change of the sound from the let-go: the
+//                        clk_cpu since it, and the sample
 //   --bridge             the saves and loads through the Pocket's side,
 //                        pocket/src/fpga/core/pocket_state.sv (a model of its
 //                        own, on clk_cpu and a clk_74a of 74.25 MHz), with the
@@ -231,9 +239,22 @@ typedef Vcave68000_sim Top;
 // Air Gallet's and Sailor Moon's files with the marker word at 0x080000 (1 or 2)
 // hold the chips as they are: what pocket_rom_loader's UNPACK writes to SDRAM
 // from them, word for word, so the harness holds what the card does. A file
-// without the marker is what SDRAM holds already.
+// without the marker is what SDRAM holds already. Power Instinct 2's and
+// Gogetsuji Legends' hold their sprites as the chips do, always.
 static void unpack_image(std::vector<uint8_t>& rom, int game) {
     auto w16 = [&](size_t b) { return (uint16_t)(rom[b] | rom[b + 1] << 8); };
+    if (game == 7 || game == 8) {                       // pwrinst2_decrypt_cb's words, a tile at a time
+        for (size_t t = 0x11a0080; t < rom.size(); t += 128) {
+            uint8_t src[128];
+            std::copy(rom.begin() + t, rom.begin() + t + 128, src);
+            for (int i = 0; i < 128; i++) {
+                int j = (i >> 2 & 1) << 6 | (i >> 4 & 1) << 5 | (i >> 6 & 1) << 4 | (i >> 1 & 1) << 3 |
+                        (i >> 3 & 1) << 2 | (i >> 5 & 1) << 1 | (i & 1);
+                rom[t + j] = src[i];
+            }
+        }
+        return;
+    }
     const uint16_t mark = w16(0x080000);
     if (!((game == 9 && mark == 1) || (game == 10 && mark == 2))) return;
     rom[0x080000] = rom[0x080001] = 0;
@@ -369,6 +390,7 @@ int main(int argc, char** argv) {
     int save2_k = -1;
     int save_frame = -1, load_frame = 30, after_frames = 300;
     bool bridge = false, br_reset = false, br_menu = false;
+    const char* snd_chg_path = nullptr;
     int br_period = 75;
     long br_short = -1;
     struct Press { int from, to, port, bit; };     // port 0 p1, 1 p2, 2 coin, 3 start, 4 service, 5 pause, 6 key1, 7 key2
@@ -463,6 +485,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--save2") && i + 2 < argc)     { save2_k = atoi(argv[++i]); save2_path = argv[++i]; }
         else if (!strcmp(argv[i], "--bridge"))                      bridge = true;
         else if (!strcmp(argv[i], "--bridge-period") && i + 1 < argc) br_period = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--snd-changes") && i + 1 < argc) snd_chg_path = argv[++i];
         else if (!strcmp(argv[i], "--bridge-reset"))                br_reset = true;
         else if (!strcmp(argv[i], "--bridge-menu"))                 br_menu = true;
         else if (!strcmp(argv[i], "--bridge-short") && i + 1 < argc) br_short = atol(argv[++i]);
@@ -597,7 +620,7 @@ int main(int argc, char** argv) {
 
     // ----------------------------------------------------------- port state
     struct LinePort { bool busy = false; int cnt = 0; uint32_t addr = 0; int beat = 0; };
-    LinePort lp[5];            // 0 program, 1 samples, 2-4 layers
+    LinePort lp[6];            // 0 program, 1 samples, 2-5 layers (5 Power Instinct 2's)
     struct BurstPort { bool busy = false; int cnt = 0; uint32_t addr = 0; int len = 0, beat = 0; };
     BurstPort spr, fbr;
     uint32_t fbw_base = 0;
@@ -634,13 +657,18 @@ int main(int argc, char** argv) {
         }
     }
 #else
-    t->prog_wait_n = 1; t->snd_wait_n = 1; t->tile_wait_n = 7;
+    t->prog_wait_n = 1; t->snd_wait_n = 1; t->tile_wait_n = 15;
     t->spr_wait_n = 1; t->fb_wait_n = 1; t->fbr_wait_n = 1; t->ee_wait_n = 1;
     t->dl_wr = 0;
 #ifdef CAVE_Z80
     // the sound CPU's first 16 KB past the board, as the loader streams them
-    // (build_rom.py's z80 region at 0x400080)
-    for (uint32_t w = 0x200040; w < 0x200040 + 8192; w++) {
+    // (build_rom.py's z80 region at 0x400080), or its 32 KB (at 0x300080)
+#ifdef CAVE_PWR
+    const uint32_t z80_w = 0x180040, z80_n = 16384;
+#else
+    const uint32_t z80_w = 0x200040, z80_n = 8192;
+#endif
+    for (uint32_t w = z80_w; w < z80_w + z80_n; w++) {
         t->dl_wr = 1; t->dl_addr = w; t->dl_data = rom16(2 * w);
         half(0); half(1); cyc++;
     }
@@ -675,7 +703,7 @@ int main(int argc, char** argv) {
 
 #ifdef APF_VIDEO
     ApfVideo av;
-    av.wide = game == 4 || game == 6 || game == 10;
+    av.wide = game == 4 || game == 6 || game == 7 || game == 8 || game == 10;
     av.high = game == 6 ? 224 : 240;
     av.top  = game == 6 ? 8 : 1;
     av.slot_on  = game == 6 ? 5 : 4;
@@ -732,7 +760,7 @@ int main(int argc, char** argv) {
     uint8_t rom_req_prev = 0;
     uint16_t rows_seen = rows_w_prev;
     uint64_t swap_at = 0, draw_end = 0, draw_max_f = 0, draw_max = 0;
-    uint64_t req_at[7] = {0}, req_max_f[7] = {0}, req_max[7] = {0};
+    uint64_t req_at[8] = {0}, req_max_f[8] = {0}, req_max[8] = {0};
     std::vector<uint64_t> lat_hist(128, 0);     // the layers' line reads, by clocks
 #endif
 #ifdef ANALOGIZER
@@ -783,10 +811,14 @@ int main(int argc, char** argv) {
         uint64_t vb_rise = 0; bool vb_prev = true, clr_prev = false, idle_prev = true, wr_seen = false;
         bool sw_prev = false, drawing = false;
     } M;
-    const uint32_t spr_base = (game == 2 || game == 9 || game == 10) ? 0x500000 : 0x400000;
+    const uint32_t spr_base = (game == 7 || game == 8) ? 0xa00000 : (game == 2 || game == 9 || game == 10) ? 0x500000 : 0x400000;
     uint64_t cpu_n_all = 0;
     // ------------------------------------------------------- save states
-    const int NW = 0x28000;       // the file, in words
+#ifdef CAVE_PWR
+    const int NW = 0x30000;       // the file, in words
+#else
+    const int NW = 0x28000;
+#endif
     std::vector<uint16_t> sbuf(NW, 0);
     enum { W_IDLE, W_ASK, W_ASKWAIT, W_READ, W_GO, W_GOWAIT, W_WRITE, W_LGO, W_LWAIT, W_DONE } wst = W_IDLE;
     int wk = 0, wc = 0;
@@ -850,7 +882,10 @@ int main(int argc, char** argv) {
     };
     FILE* after = nullptr;
     int after_k = 0;
-    uint32_t snd_crc = 0;
+    uint32_t snd_crc = 0, win_crc = 0;
+    FILE* after_snd = nullptr; FILE* snd_chg = nullptr;
+    unsigned long long win_n = 0; int win_k = 0, chg_prev = -1;
+    if (snd_chg_path) snd_chg = fopen(snd_chg_path, "w");
     unsigned frz_line = 0, frz_voices = 0, frz_frame = 0;
     bool frz_prev = false, frz_dirty = false;
     auto write_state = [&](const char* path) {
@@ -934,6 +969,8 @@ int main(int argc, char** argv) {
         std::string ap = outdir + "/after.txt";
         after = fopen(ap.c_str(), "w");
         after_k = 0; snd_crc = 0;
+        after_snd = fopen((outdir + "/sound.txt").c_str(), "w");
+        win_crc = 0; win_n = 0; win_k = 0;
         if (after_frames > 0) frames = frame + after_frames;
         fprintf(stderr, "state: let go at frame %d, clock %llu\n", frame, (unsigned long long)cyc);
         if (trace_path && !trace) trace = fopen(trace_path, "w");
@@ -1075,10 +1112,11 @@ int main(int argc, char** argv) {
 #ifndef POCKET_MEM
         // ---- requests taken at the coming edge
         {
-            bool rd[5] = { (bool)t->prog_rd, (bool)t->snd_rd,
-                           (bool)(t->tile_rd & 1), (bool)(t->tile_rd & 2), (bool)(t->tile_rd & 4) };
-            uint32_t ad[5] = { t->prog_addr, t->snd_addr, t->tile_addr[0], t->tile_addr[1], t->tile_addr[2] };
-            for (int p = 0; p < 5; p++)
+            bool rd[6] = { (bool)t->prog_rd, (bool)t->snd_rd,
+                           (bool)(t->tile_rd & 1), (bool)(t->tile_rd & 2), (bool)(t->tile_rd & 4), (bool)(t->tile_rd & 8) };
+            uint32_t ad[6] = { t->prog_addr, t->snd_addr, t->tile_addr[0], t->tile_addr[1], t->tile_addr[2],
+                               t->tile_addr[3] };
+            for (int p = 0; p < 6; p++)
                 if (rd[p] && !lp[p].busy) { lp[p].busy = true; lp[p].cnt = rom_lat; lp[p].addr = ad[p] & ~7u; lp[p].beat = 0; }
         }
         if (t->spr_rd && t->spr_wait_n) {
@@ -1116,8 +1154,8 @@ int main(int argc, char** argv) {
 #ifndef POCKET_MEM
         // ---- the memories answer for the next period
         {
-            uint16_t dout[5] = {0}; bool valid[5] = {false};
-            for (int p = 0; p < 5; p++) {
+            uint16_t dout[6] = {0}; bool valid[6] = {false};
+            for (int p = 0; p < 6; p++) {
                 LinePort& P = lp[p];
                 if (!P.busy) continue;
                 if (P.cnt > 0) { P.cnt--; continue; }
@@ -1126,9 +1164,10 @@ int main(int argc, char** argv) {
             }
             t->prog_valid = valid[0]; t->prog_dout = dout[0]; t->prog_wait_n = !lp[0].busy;
             t->snd_valid  = valid[1]; t->snd_dout  = dout[1]; t->snd_wait_n  = !lp[1].busy;
-            t->tile_valid = valid[2] | valid[3] << 1 | valid[4] << 2;
-            t->tile_dout  = (uint64_t)dout[2] | (uint64_t)dout[3] << 16 | (uint64_t)dout[4] << 32;
-            t->tile_wait_n = !lp[2].busy | !lp[3].busy << 1 | !lp[4].busy << 2;
+            t->tile_valid = valid[2] | valid[3] << 1 | valid[4] << 2 | valid[5] << 3;
+            t->tile_dout  = (uint64_t)dout[2] | (uint64_t)dout[3] << 16 | (uint64_t)dout[4] << 32 |
+                            (uint64_t)dout[5] << 48;
+            t->tile_wait_n = !lp[2].busy | !lp[3].busy << 1 | !lp[4].busy << 2 | !lp[5].busy << 3;
         }
         t->spr_valid = 0;
         if (spr.busy) {
@@ -1160,11 +1199,11 @@ int main(int argc, char** argv) {
         {
             uint8_t rq = t->dbg_rom_req;
             uint8_t rise = rq & ~rom_req_prev, fall = ~rq & rom_req_prev;
-            for (int p = 0; p < 7; p++) {
+            for (int p = 0; p < 8; p++) {
                 if ((rise >> p) & 1) req_at[p] = cyc;
                 if ((fall >> p) & 1) {
                     req_max_f[p] = std::max(req_max_f[p], cyc - req_at[p]);
-                    if (p >= 2 && p <= 4) lat_hist[std::min<uint64_t>(127, cyc - req_at[p])]++;
+                    if ((p >= 2 && p <= 4) || p == 7) lat_hist[std::min<uint64_t>(127, cyc - req_at[p])]++;
                 }
             }
             sprb_f += ((rise >> 5) & 1) + ((rise >> 6) & 1);
@@ -1179,8 +1218,8 @@ int main(int argc, char** argv) {
             bool vb = t->vblank;
             if (vb && !M.vb_prev) { M.vb_rise = cyc; M.layer_first = M.tile_first = -1; }
             M.vb_prev = vb;
-            if (vb && M.layer_first < 0 && (t->dbg_layer_req & 7)) M.layer_first = (long)(cyc - M.vb_rise);
-            if (vb && M.tile_first < 0 && (t->dbg_tile_rd & 7)) M.tile_first = (long)(cyc - M.vb_rise);
+            if (vb && M.layer_first < 0 && t->dbg_layer_req) M.layer_first = (long)(cyc - M.vb_rise);
+            if (vb && M.tile_first < 0 && t->dbg_tile_rd) M.tile_first = (long)(cyc - M.vb_rise);
             bool clr = t->dbg_fb_clear_busy;
             if (clr && !M.clr_prev) M.clr_start = cyc;
             if (!clr && M.clr_prev) M.clr_len = cyc - M.clr_start;
@@ -1233,7 +1272,10 @@ int main(int argc, char** argv) {
 
         // ---- the state window, a clk_cpu clock at a time (inputs for the next edge)
         if (cpu_rose) {
-            if (after) { uint16_t sv = t->snd; uint8_t b2[2] = { (uint8_t)sv, (uint8_t)(sv >> 8) }; snd_crc = crc_add(snd_crc, b2, 2); }
+            if (after) { uint16_t sv = t->snd; uint8_t b2[2] = { (uint8_t)sv, (uint8_t)(sv >> 8) }; snd_crc = crc_add(snd_crc, b2, 2);
+                win_crc = crc_add(win_crc, b2, 2);
+                if (snd_chg && chg_prev != sv) { fprintf(snd_chg, "%llu %04x\n", win_n, sv); chg_prev = sv; }
+                if (++win_n % 557056 == 0) { fprintf(after_snd, "%d %08x\n", win_k++, win_crc); fflush(after_snd); win_crc = 0; } }
             bool fz = t->dbg_freeze;
             if (fz && !frz_prev && (br ? (ps == P_ACK || ps == P_POLL) : wst == W_ASKWAIT)) {
                 frz_line = t->dbg_vpos; frz_voices = t->dbg_voices; frz_frame = frame;
@@ -1366,10 +1408,11 @@ int main(int argc, char** argv) {
             }
             if (!as && as_prev && have_rec) {
                 // (a command is logged on its strobe's clock, below)
-                if (z80_log && rec_a >= 0xb8006c && rec_a <= 0xb8006f && !(!rec_rd && rec_a == 0xb8006e))
+                if (z80_log && (game == 7 || game == 8 ? rec_rd && rec_a == 0xd80000 :
+                                rec_a >= 0xb8006c && rec_a <= 0xb8006f && !(!rec_rd && rec_a == 0xb8006e)))
                     fprintf(z80_log, "%.12f C %c %06x %04x\n", (double)(clk_cpu_n + 1 - z80_base) / 32e6,
                             rec_rd ? 'R' : 'W', rec_a, rec_d);
-                if (trace && !rec_iack && !(trace_data_only && rec_a >= 0x400 && rec_a < 0x100000)) {
+                if (trace && !rec_iack && !(trace_data_only && rec_a >= 0x400 && rec_a < (game == 7 || game == 8 ? 0x200000u : 0x100000u))) {
                     fprintf(trace, "%06x %c %04x %04x\n", rec_a, rec_rd ? 'R' : 'W', rec_d, rec_m);
                     if (++traced >= trace_count && trace_count > 0) { fclose(trace); trace = nullptr; }
                 }
@@ -1462,7 +1505,8 @@ int main(int argc, char** argv) {
             // the command strobe after this edge is taken at the next: the
             // write's time on the board's clock, as MAME's C W line has it
             if (t->dbg_z80_cmd && z80_log)
-                fprintf(z80_log, "%.12f C W b8006e %04x\n", (double)(clk_cpu_n + 1 - z80_base) / 32e6,
+                fprintf(z80_log, "%.12f C W %s %04x\n", (double)(clk_cpu_n + 1 - z80_base) / 32e6,
+                        game == 7 || game == 8 ? "e00000" : "b8006e",
                         t->dbg_dout);
             if (t->dbg_z80_acc && z80_log) {
                 unsigned a = t->dbg_z80_addr;
@@ -1637,7 +1681,7 @@ int main(int argc, char** argv) {
                 // the longest draw (clk from a swap to the last row written
                 // after it) and the longest a line read waited for its first row
                 fprintf(stats, ",%llu,%u", (unsigned long long)draw_max_f, (unsigned)t->fb_rd_wait_max);
-                for (int p = 0; p < 7; p++) {
+                for (int p = 0; p < 8; p++) {
                     fprintf(stats, ",%llu", (unsigned long long)req_max_f[p]);
                     req_max[p] = std::max(req_max[p], req_max_f[p]); req_max_f[p] = 0;
                 }
@@ -1669,6 +1713,8 @@ int main(int argc, char** argv) {
 
     if (trace) fclose(trace);
     if (after) fclose(after);
+    if (after_snd) fclose(after_snd);
+    if (snd_chg) fclose(snd_chg);
 #ifdef POCKET_MEM
     if (in_log) fclose(in_log);
 #endif
@@ -1718,10 +1764,11 @@ int main(int argc, char** argv) {
             "longest draw %llu clk, longest line read wait %u clk\n",
             (unsigned)t->sdram_violations, (unsigned)t->psram_violations, (unsigned)t->sram_violations,
             (unsigned long long)draw_max, (unsigned)t->fb_rd_wait_max);
-    fprintf(stderr, "longest request to acknowledge, clk: program %llu, samples %llu, layers %llu %llu %llu, sprites %llu %llu\n",
+    fprintf(stderr, "longest request to acknowledge, clk: program %llu, samples %llu, layers %llu %llu %llu, sprites %llu %llu, "
+            "the fourth layer %llu\n",
             (unsigned long long)req_max[0], (unsigned long long)req_max[1], (unsigned long long)req_max[2],
             (unsigned long long)req_max[3], (unsigned long long)req_max[4], (unsigned long long)req_max[5],
-            (unsigned long long)req_max[6]);
+            (unsigned long long)req_max[6], (unsigned long long)req_max[7]);
     if (getenv("LAT_HIST"))
         for (int i = 0; i < 128; i++) if (lat_hist[i]) fprintf(stderr, "  layer line read %3d clk: %llu\n", i, (unsigned long long)lat_hist[i]);
 #endif

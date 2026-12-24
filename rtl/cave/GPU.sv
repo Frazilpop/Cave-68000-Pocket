@@ -91,7 +91,6 @@ module GPU(
   input          io_spriteCtrl_enable,
   input  [1:0]   io_spriteCtrl_format,
   input          io_spriteCtrl_pwrinst2,
-  input          io_gameConfig_plegends,
   input          io_spriteCtrl_start,
   input          io_spriteCtrl_zoom,
   input  [8:0]   io_spriteCtrl_regs_offset_x,
@@ -186,7 +185,7 @@ module GPU(
     io_spriteCtrl_pwrinst2 ? (io_video_pos_x + 9'h070) :
     io_gameConfig_sailormn ? (io_video_pos_x + 9'h001) : io_video_pos_x;
   wire [8:0] layer2VideoPosX =
-    io_gameConfig_plegends ? (layerVideoPosX + 9'h001) : layerVideoPosX;
+    io_spriteCtrl_pwrinst2 ? (layerVideoPosX + 9'h001) : layerVideoPosX;
   wire [17:0] videoX = {9'h000, io_video_pos_x};
   wire [17:0] videoY = {9'h000, io_video_pos_y};
   wire [17:0] videoSizeX = {9'h000, io_video_regs_size_x};
@@ -531,7 +530,6 @@ module GPU(
     .clock                        (io_videoClock),
     .io_ctrl_enable               (io_layerCtrl_0_enable & ssVideoRenderEnable),
     .io_ctrl_format               (io_layerCtrl_0_format),
-    .io_ctrl_zero4bppPenF         (1'b0),
     .io_ctrl_pwrinst2             (io_spriteCtrl_pwrinst2),
     .io_ctrl_tileBank             (1'b0),
     .io_ctrl_rowEffectUp          (io_gameConfig_sailormn),
@@ -577,7 +575,6 @@ module GPU(
     .clock                        (io_videoClock),
     .io_ctrl_enable               (io_layerCtrl_1_enable & ssVideoRenderEnable),
     .io_ctrl_format               (io_layerCtrl_1_format),
-    .io_ctrl_zero4bppPenF         (1'b0),
     .io_ctrl_pwrinst2             (io_spriteCtrl_pwrinst2),
     .io_ctrl_tileBank             (1'b0),
     .io_ctrl_rowEffectUp          (io_gameConfig_sailormn),
@@ -623,7 +620,6 @@ module GPU(
     .clock                        (io_videoClock),
     .io_ctrl_enable               (io_layerCtrl_2_enable & ssVideoRenderEnable),
     .io_ctrl_format               (io_layerCtrl_2_format),
-    .io_ctrl_zero4bppPenF         (io_spriteCtrl_pwrinst2),
     .io_ctrl_pwrinst2             (io_spriteCtrl_pwrinst2),
     .io_ctrl_tileBank             (io_gameConfig_sailormn & io_layer2TileBank),
     .io_ctrl_rowEffectUp          (io_gameConfig_sailormn),
@@ -669,7 +665,6 @@ module GPU(
     .clock                        (io_videoClock),
     .io_ctrl_enable               (io_pwrinst2Layer2_enable & ssVideoRenderEnable),
     .io_ctrl_format               (2'h1),
-    .io_ctrl_zero4bppPenF         (1'b0),
     .io_ctrl_pwrinst2             (io_spriteCtrl_pwrinst2),
     .io_ctrl_tileBank             (1'b0),
     .io_ctrl_rowEffectUp          (io_gameConfig_sailormn),

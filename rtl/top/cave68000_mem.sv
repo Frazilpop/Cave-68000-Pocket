@@ -29,7 +29,12 @@
 
 module cave68000_mem #(
   parameter int unsigned AW = 25,       // SDRAM word address [AW:1]
-  parameter int unsigned SPR_PORTS = 2  // the sprite tiles on one port or two
+  parameter int unsigned SPR_PORTS = 2, // the sprite tiles on one port or two
+`ifdef CAVE_PWR
+  parameter int unsigned NP = 8         // the SDRAM's read ports: the fourth layer's the last
+`else
+  parameter int unsigned NP = 7
+`endif
 ) (
   input  wire          clk,             // 96 MHz
   input  wire          rst,
@@ -48,10 +53,10 @@ module cave68000_mem #(
   input  wire [15:0]   dsw,
 
   // kaneko_sdram's read ports
-  output wire [6:0]    rom_req,
-  output wire [7*AW-1:0] rom_addr,      // port p at [AW*p +: AW]
-  input  wire [6:0]    rom_ack,
-  input  wire [7*64-1:0] rom_dout,      // port p at [64*p +: 64]
+  output wire [NP-1:0] rom_req,
+  output wire [NP*AW-1:0] rom_addr,     // port p at [AW*p +: AW]
+  input  wire [NP-1:0] rom_ack,
+  input  wire [NP*64-1:0] rom_dout,     // port p at [64*p +: 64]
 
   // the frame buffer's two chips
   output wire [1:0]    row_req,
@@ -73,7 +78,7 @@ module cave68000_mem #(
   // the 68000's own RAM (CAVE_Z80), on clk_cpu
   output wire          xram_rd,
   output wire          xram_wr,
-  output wire [15:0]   xram_addr,
+  output wire [16:0]   xram_addr,
   output wire [1:0]    xram_mask,
   output wire [15:0]   xram_din,
   input  wire [15:0]   xram_dout,
@@ -124,19 +129,21 @@ module cave68000_mem #(
   // the board's index, as cave68000 takes it
 `ifdef CAVE_OKI
   wire [3:0] gameIndex = 4'd2;
+`elsif CAVE_PWR
+  wire [3:0] gameIndex = (game == 4'd8) ? 4'd8 : 4'd7;
 `elsif CAVE_Z80
   wire [3:0] gameIndex = (game == 4'd10) ? 4'd10 : 4'd9;
 `else
   wire [3:0] gameIndex = (game[2:0] == 3'd7 || game[2:0] == 3'd2) ? 4'd1 : {1'b0, game[2:0]};
 `endif
-  wire [31:0] off_ee, off_snd, off_l0, off_l1, off_l2, off_spr;
+  wire [31:0] off_ee, off_snd, off_l0, off_l1, off_l2, off_l3, off_spr;
   CaveGameConfig cfg (
     .game_index (gameIndex),
     .granularity (), .eeprom_offset (off_ee), .sound_0_device (),
     .sound_0_rom_offset (off_snd), .sound_1_rom_offset (), .sound_2_rom_offset (),
     .layer_0_format (), .layer_0_rom_offset (off_l0), .layer_0_palette_bank (),
     .layer_1_format (), .layer_1_rom_offset (off_l1), .layer_1_palette_bank (),
-    .layer_2_format (), .layer_2_rom_offset (off_l2), .pwrinst2_layer_2_rom_offset (),
+    .layer_2_format (), .layer_2_rom_offset (off_l2), .pwrinst2_layer_2_rom_offset (off_l3),
     .layer_2_palette_bank (), .sprite_format (), .sprite_rom_offset (off_spr),
     .sprite_zoom ()
   );
@@ -144,14 +151,14 @@ module cave68000_mem #(
   // --------------------------------------------------------------- board
   wire        prog_rd, snd_rd, spr_rd;
   wire [24:0] prog_a, snd_a;
-  wire [74:0] tile_a;
-  wire [2:0]  tile_rd;
+  wire [99:0] tile_a;
+  wire [3:0]  tile_rd;
   wire [31:0] spr_a;
   wire [7:0]  spr_len;
   wire [15:0] prog_dout, snd_dout;
-  wire [47:0] tile_dout;
+  wire [63:0] tile_dout;
   wire        prog_wait_n, snd_wait_n, prog_valid, snd_valid;
-  wire [2:0]  tile_wait_n, tile_valid;
+  wire [3:0]  tile_wait_n, tile_valid;
   wire [63:0] spr_dout;
   wire        spr_wait_n, spr_valid, spr_done;
 
@@ -203,7 +210,8 @@ module cave68000_mem #(
   );
 
   // ------------------------------------------------------ the five caches
-  wire [4:0]   l_rd    = {tile_rd, snd_rd, prog_rd};
+  // (and the fourth layer's below)
+  wire [4:0]   l_rd    = {tile_rd[2:0], snd_rd, prog_rd};
   wire [159:0] l_addr  = {{7'd0, tile_a[50 +: 25]} + off_l2,
                           {7'd0, tile_a[25 +: 25]} + off_l1,
                           {7'd0, tile_a[ 0 +: 25]} + off_l0,
@@ -218,9 +226,9 @@ module cave68000_mem #(
   assign snd_wait_n  = l_wait_n[1];
   assign snd_valid   = l_valid[1];
   assign snd_dout    = l_dout[16 +: 16];
-  assign tile_wait_n = l_wait_n[4:2];
-  assign tile_valid  = l_valid[4:2];
-  assign tile_dout   = l_dout[32 +: 48];
+  assign tile_wait_n[2:0]  = l_wait_n[4:2];
+  assign tile_valid[2:0]   = l_valid[4:2];
+  assign tile_dout[0 +: 48] = l_dout[32 +: 48];
 
   genvar i;
   generate
@@ -234,6 +242,20 @@ module cave68000_mem #(
       );
     end
   endgenerate
+
+`ifdef CAVE_PWR
+  cave_line_port #(.AW (AW)) line_l3 (
+    .clk (clk), .rst (rst),
+    .rd (tile_rd[3]), .addr ({7'd0, tile_a[75 +: 25]} + off_l3), .wait_n (tile_wait_n[3]),
+    .valid (tile_valid[3]), .dout (tile_dout[48 +: 16]),
+    .req (rom_req[7]), .req_addr (rom_addr[AW*7 +: AW]),
+    .ack (rom_ack[7]), .line (rom_dout[64*7 +: 64])
+  );
+`else
+  assign tile_wait_n[3] = 1'b1;
+  assign tile_valid[3] = 1'b0;
+  assign tile_dout[48 +: 16] = 16'd0;
+`endif
 
   // ----------------------------------------------------- the sprite tiles
   cave_spr_port #(.AW (AW), .PORTS (SPR_PORTS)) spr (

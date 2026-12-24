@@ -8,7 +8,8 @@
 --
 -- (verify_rom.py runs this for you.) Writes <region>.bin for maincpu,
 -- sprites0, layer0, layer1, layer2, ymz (DonPachi: oki1 and oki2; Air Gallet
--- and Sailor Moon: audiocpu, oki1 and oki2) and eeprom
+-- and Sailor Moon: audiocpu, oki1 and oki2; Power Instinct 2 and Gogetsuji
+-- Legends: those, layer3 and user1, the program's data ROM) and eeprom
 -- – the ones the set has –
 -- each at MAME's region size, plus regions.txt listing size / endianness /
 -- width.
@@ -24,7 +25,7 @@
 
 local DIR  = os.getenv("DUMP_DIR") or "."
 local mach = manager.machine
-local NAMES = { "maincpu", "audiocpu", "sprites0", "layer0", "layer1", "layer2", "ymz", "oki1", "oki2", "eeprom" }
+local NAMES = { "maincpu", "audiocpu", "sprites0", "layer0", "layer1", "layer2", "layer3", "ymz", "oki1", "oki2", "eeprom", "user1" }
 
 local function dump(name)
   local r = mach.memory.regions[":" .. name]

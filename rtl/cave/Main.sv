@@ -131,14 +131,15 @@ module Main(
   input          io_eeprom_wait_n,
   input          io_eeprom_valid,
   // The 68000's own RAM off the chip (CAVE_Z80 only; tied off otherwise):
-  // the main RAM at words 0000-7fff and Sailor Moon's three layer
-  // scratchpads at 8000 + 2000 * layer, as one single-port RAM. The address
+  // the main RAM at words 0000-7fff, the layers' scratchpads at 8000 +
+  // 2000 * layer and Power Instinct 2's second sprite RAM (a10000) at
+  // 10000-17fff, as one single-port RAM. The address
   // follows the 68000's on every clock, read strobe or not, so that the RAM
   // behind it can be read before the strobe; io_xram_dout is taken as the
   // block RAMs' q was, on the third clock after the strobe.
   output         io_xram_rd,
   output         io_xram_wr,
-  output [15:0]  io_xram_addr,
+  output [16:0]  io_xram_addr,
   output [1:0]   io_xram_mask,
   output [15:0]  io_xram_din,
   input  [15:0]  io_xram_dout,
@@ -218,7 +219,7 @@ module Main(
   output         io_ss68_pulses,      // a coin or service pulse running
   output         io_ss68_vbl_rise,
   output         io_ss68_vbl_fall,
-  output [271:0] io_ssx_regs_q,
+  output [319:0] io_ssx_regs_q,
   input          io_ssx_regs_we,
   input  [4:0]   io_ssx_regs_a,
   input  [15:0]  io_ssx_regs_d,
@@ -349,8 +350,6 @@ module Main(
   wire [15:0] _vram8x8_0_io_portA_dout;
   wire [14:0] _spriteRam_io_portA_addr;
   wire [15:0] _spriteRam_io_portA_dout;
-  wire [14:0] _pwrinst2SpriteExtraRam_addr;
-  wire [15:0] _pwrinst2SpriteExtraRam_dout;
   wire [14:0] _mainRam_io_addr;
   wire [15:0] _mainRam_io_dout;
   wire        mainRamPhysicalRd;
@@ -485,10 +484,6 @@ module Main(
   wire [31:0] mainRegsRestoreAddr;
   wire [15:0] mainRegsRestoreData;
   wire        mainRegsBlockedAccess;
-  wire        pwrinst2ControlRestoreWr;
-  wire [31:0] pwrinst2ControlRestoreAddr;
-  wire [15:0] pwrinst2ControlRestoreData;
-  wire        pwrinst2ControlBlockedAccess;
   wire [2:0]  cpuBusStrobeState;
   wire [2:0]  eepromPinState;
   wire        eepromMem_wr;
@@ -748,95 +743,25 @@ module Main(
     end
   endfunction
 
-  wire        pwrinst2ReadCycle = gameIsPwrInst2 & _cpu_io_as & _cpu_io_rw;
-  wire        pwrinst2WriteCycle = gameIsPwrInst2 & _cpu_io_as & ~_cpu_io_rw;
-  wire        pwrinst2ProgRomSelect = gameIsPwrInst2 & (cpuByteAddr < 24'h200000) & _cpu_io_rw;
-  wire        pwrinst2ProgRomCycle = pwrinst2ProgRomSelect & _cpu_io_as;
-  wire        pwrinst2ProgRomWrite = gameIsPwrInst2 & (cpuByteAddr < 24'h200000) & writeStrobe;
-  wire        pwrinst2ProgRomWriteCycle = pwrinst2WriteCycle & (cpuByteAddr < 24'h200000);
-  wire        pwrinst2MainRamSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'h400000) & (cpuByteAddr < 24'h410000);
-  wire        pwrinst2Input0Select = gameIsPwrInst2 & (cpuByteAddr >= 24'h500000) & (cpuByteAddr < 24'h500002);
-  wire        pwrinst2Input1Select = gameIsPwrInst2 & (cpuByteAddr >= 24'h500002) & (cpuByteAddr < 24'h500004);
-  wire        pwrinst2Input0Read = pwrinst2Input0Select & pwrinst2ReadCycle;
-  wire        pwrinst2Input1Read = pwrinst2Input1Select & pwrinst2ReadCycle;
-  wire        pwrinst2ExtraRomSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'h600000) & (cpuByteAddr < 24'h700000);
-  wire        pwrinst2ExtraRomRead = pwrinst2ExtraRomSelect & pwrinst2ReadCycle;
-  wire        pwrinst2ExtraRomWrite = gameIsPwrInst2 & (cpuByteAddr >= 24'h600000) & (cpuByteAddr < 24'h700000) & writeStrobe;
-  wire        pwrinst2ExtraRomWriteCycle = pwrinst2ExtraRomSelect & pwrinst2WriteCycle;
-  wire        pwrinst2ProgRomRead = pwrinst2ProgRomCycle | pwrinst2ExtraRomRead;
-  wire        pwrinst2ProgRomValid = pwrinst2ProgRomRead & io_progRom_valid;
-  // Keep the captured completion visible across fx68k's alternating phases.
-  wire        pwrinst2ProgRomComplete =
-    pwrinst2ProgRomValid |
-    (pwrinst2ProgRomRead & progRomResponsePendingReg);
-  wire        pwrinst2EepromWrite = gameIsPwrInst2 & (cpuByteAddr >= 24'h700000) & (cpuByteAddr < 24'h700002) & writeStrobe;
-  wire        pwrinst2EepromWriteCycle = pwrinst2WriteCycle & (cpuByteAddr >= 24'h700000) & (cpuByteAddr < 24'h700002);
-
-  wire [23:0] pwrinst2Layer0Offset = cpuByteAddr - 24'h880000;
-  wire [23:0] pwrinst2Layer1Offset = cpuByteAddr - 24'h900000;
-  wire        pwrinst2Layer2Vram16Select = gameIsPwrInst2 & (cpuByteAddr >= 24'h800000) & (cpuByteAddr < 24'h801000);
-  wire        pwrinst2Layer2LineSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'h801000) & (cpuByteAddr < 24'h801800);
-  wire        pwrinst2Layer2ScratchSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'h801800) & (cpuByteAddr < 24'h804000);
-  wire        pwrinst2Layer2Vram8Select = gameIsPwrInst2 & (cpuByteAddr >= 24'h804000) & (cpuByteAddr < 24'h808000);
-  wire        pwrinst2Layer0Vram16Select = gameIsPwrInst2 & (cpuByteAddr >= 24'h880000) & (cpuByteAddr < 24'h881000);
-  wire        pwrinst2Layer0LineSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'h881000) & (cpuByteAddr < 24'h881800);
-  wire        pwrinst2Layer0ScratchSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'h881800) & (cpuByteAddr < 24'h884000);
-  wire        pwrinst2Layer0Vram8Select = gameIsPwrInst2 & (cpuByteAddr >= 24'h884000) & (cpuByteAddr < 24'h888000);
-  wire        pwrinst2Layer1Vram16Select = gameIsPwrInst2 & (cpuByteAddr >= 24'h900000) & (cpuByteAddr < 24'h901000);
-  wire        pwrinst2Layer1LineSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'h901000) & (cpuByteAddr < 24'h901800);
-  wire        pwrinst2Layer1ScratchSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'h901800) & (cpuByteAddr < 24'h904000);
-  wire        pwrinst2Layer1Vram8Select = gameIsPwrInst2 & (cpuByteAddr >= 24'h904000) & (cpuByteAddr < 24'h908000);
-  wire        pwrinst2Layer3Vram8BaseSelect =
-    gameIsPwrInst2 & (cpuByteAddr >= 24'h980000) & (cpuByteAddr < 24'h988000);
-  wire        pwrinst2Layer3Vram8A16MirrorSelect =
-    gameIsPwrInst2 & (cpuByteAddr >= 24'h990000) & (cpuByteAddr < 24'h998000);
-  wire        pwrinst2Layer3Vram8Select =
-    pwrinst2Layer3Vram8BaseSelect | pwrinst2Layer3Vram8A16MirrorSelect;
-  reg  [15:0] pwrinst2Layer2ScratchData;
-  reg  [15:0] pwrinst2Layer0ScratchData;
-  reg  [15:0] pwrinst2Layer1ScratchData;
-  reg  [15:0] pwrinst2Layer2Regs0;
-  reg  [15:0] pwrinst2Layer2Regs1;
-  reg  [15:0] pwrinst2Layer2Regs2;
-  reg         pwrinst2SyncReadPending;
-  wire [111:0] pwrinst2ControlCaptureData = {
-    {15'd0, pwrinst2SyncReadPending},
-    pwrinst2Layer2Regs2,
-    pwrinst2Layer2Regs1,
-    pwrinst2Layer2Regs0,
-    pwrinst2Layer1ScratchData,
-    pwrinst2Layer0ScratchData,
-    pwrinst2Layer2ScratchData
-  };
-
-  wire        pwrinst2SpriteListRamSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'hA00000) & (cpuByteAddr < 24'hA10000);
-  wire        pwrinst2SpriteExtraRamSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'hA10000) & (cpuByteAddr < 24'hA20000);
-  wire        pwrinst2SpriteRamSelect = pwrinst2SpriteListRamSelect | pwrinst2SpriteExtraRamSelect;
-  wire        pwrinst2SpriteRegsSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'hA80000) & (cpuByteAddr < 24'hA80080);
-  wire        pwrinst2SpriteRegsRead = pwrinst2SpriteRegsSelect & pwrinst2ReadCycle;
-  wire        pwrinst2SpriteRegsReadStrobe = pwrinst2SpriteRegsSelect & readStrobe;
-  wire        pwrinst2SpriteRegsWrite = pwrinst2SpriteRegsSelect & writeStrobe;
-  wire        pwrinst2SpriteRegsWriteCycle = pwrinst2SpriteRegsSelect & pwrinst2WriteCycle;
-  wire [23:0] pwrinst2SpriteRegsOffset = cpuByteAddr - 24'hA80000;
-  wire        pwrinst2IrqCauseRead = pwrinst2SpriteRegsRead & (pwrinst2SpriteRegsOffset < 24'h8);
-  wire        pwrinst2IrqCauseReadStrobe = pwrinst2SpriteRegsReadStrobe & (pwrinst2SpriteRegsOffset < 24'h8);
-  wire        pwrinst2VideoIrqClear = pwrinst2IrqCauseReadStrobe & (pwrinst2SpriteRegsOffset == 24'h4);
-  wire        pwrinst2UnknownIrqClear = pwrinst2IrqCauseReadStrobe & (pwrinst2SpriteRegsOffset == 24'h6);
-  wire        pwrinst2Layer2RegsSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'hB00000) & (cpuByteAddr < 24'hB00006);
-  wire        pwrinst2Layer0RegsSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'hB80000) & (cpuByteAddr < 24'hB80006);
-  wire        pwrinst2Layer1RegsSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'hC00000) & (cpuByteAddr < 24'hC00006);
-  wire        pwrinst2Layer3RegsSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'hC80000) & (cpuByteAddr < 24'hC80006);
-  wire        pwrinst2SoundAckSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'hD80000) & (cpuByteAddr < 24'hD80002);
-  wire        pwrinst2SoundAckRead = pwrinst2SoundAckSelect & pwrinst2ReadCycle;
-  wire        pwrinst2SoundAckReadStrobe = pwrinst2SoundAckSelect & readStrobe;
-  wire        pwrinst2SoundReplyPop;
-  wire [15:0] pwrinst2SoundReplyData;
-  wire        pwrinst2SoundCmdSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'hE00000) & (cpuByteAddr < 24'hE00002);
-  wire        pwrinst2SoundCmdRead = pwrinst2SoundCmdSelect & pwrinst2ReadCycle;
-  wire        pwrinst2SoundWrite = pwrinst2SoundCmdSelect & writeStrobe;
-  wire        pwrinst2SoundWriteCycle = pwrinst2SoundCmdSelect & pwrinst2WriteCycle;
-  wire        pwrinst2EepromRead = pwrinst2ReadCycle & (cpuByteAddr >= 24'hE80000) & (cpuByteAddr < 24'hE80002);
-  wire        pwrinst2PaletteSelect = gameIsPwrInst2 & (cpuByteAddr >= 24'hF00000) & (cpuByteAddr < 24'hF05000);
+  // ------------------------------------------------------ Power Instinct 2
+  // Cave 68000 for Analogue Pocket: Atlus's two fighters (game ids 7 and 8)
+  // share the decode of Air Gallet's and Sailor Moon's Z80 board below (the
+  // sm* selects); what is theirs alone, from cave.cpp's pwrinst2_map:
+  //
+  //   000000-1fffff  program ROM     600000-6fffff  data ROM (user1)
+  //   400000-40ffff  work RAM        f00000-f04fff  palette
+  //   500000/500002  IN0, IN1        700000 (high byte)  EEPROM, read at e80000
+  //   800000 layer 2   880000 layer 0   900000 layer 1: whole 038 windows
+  //   980000-987fff  layer 3, the 8 x 8 map alone, twice
+  //   a00000-a0ffff  sprite RAM      a10000-a1ffff  RAM
+  //   a80000-a8007f  the 013 (write), the IRQ cause at a80000-a80007 (read)
+  //   b00000 b80000 c00000 c80000  layers 2, 0, 1, 3's control words
+  //   d80000  the Z80's reply        e00000  its command
+  //
+  // The board's fourth layer is MAME's layer 2 (pwrinst2_layer_2 in the port
+  // names); MAME's layer 3 is this module's layer 2, as DonPachi's 8 x 8 one
+  // is. A layer's third control word is written with its low nibble turned
+  // from one bit of three to a number (pwrinst2_vctrl_w), and reads back so.
   wire [15:0] pwrinst2InputP1 =
     {5'h1F,
      ~io_player_0_buttons[3],
@@ -860,303 +785,24 @@ module Main(
      ~io_player_1_left,
      ~io_player_1_down,
      ~io_player_1_up};
-  wire [15:0] pwrinst2LayerRegDin =
-    _cpu_io_addr[1:0] == 2'h2 ? {_cpu_io_dout[15:4], pwrinst2LayerMode(_cpu_io_dout[3:0])} : _cpu_io_dout;
-  wire [15:0] layerRegsMemDin = gameIsPwrInst2 ? pwrinst2LayerRegDin : _cpu_io_dout;
+  wire [15:0] pwrinst2EepromData = {12'hFFF, _eeprom_io_serial_sdo ? 4'hF : 4'h7};
+  wire [15:0] layerRegsMemDin =
+    gameIsPwrInst2 & _cpu_io_addr[1:0] == 2'h2
+      ? {_cpu_io_dout[15:4], pwrinst2LayerMode(_cpu_io_dout[3:0])} : _cpu_io_dout;
+  reg  [15:0] pwrinst2Layer2Regs0;
+  reg  [15:0] pwrinst2Layer2Regs1;
+  reg  [15:0] pwrinst2Layer2Regs2;
   wire [15:0] pwrinst2Layer2RegsData =
     _cpu_io_addr[1:0] == 2'h0 ? pwrinst2Layer2Regs0 :
     _cpu_io_addr[1:0] == 2'h1 ? pwrinst2Layer2Regs1 :
     pwrinst2Layer2Regs2;
-  wire        pwrinst2SyncReadSelect =
-    pwrinst2ReadCycle &
-    (pwrinst2MainRamSelect |
-     pwrinst2Layer2Vram16Select | pwrinst2Layer2LineSelect | pwrinst2Layer2ScratchSelect |
-     pwrinst2Layer2Vram8Select |
-     pwrinst2Layer0Vram16Select | pwrinst2Layer0LineSelect | pwrinst2Layer0ScratchSelect |
-     pwrinst2Layer0Vram8Select |
-     pwrinst2Layer1Vram16Select | pwrinst2Layer1LineSelect | pwrinst2Layer1ScratchSelect |
-     pwrinst2Layer1Vram8Select |
-     pwrinst2Layer3Vram8Select |
-     pwrinst2SpriteRamSelect |
-     pwrinst2Layer2RegsSelect | pwrinst2Layer0RegsSelect | pwrinst2Layer1RegsSelect |
-     pwrinst2Layer3RegsSelect |
-     pwrinst2PaletteSelect);
-  wire        pwrinst2Select =
-    pwrinst2ProgRomSelect | pwrinst2ProgRomValid | pwrinst2ProgRomWriteCycle |
-    pwrinst2MainRamSelect |
-    pwrinst2Input0Read | pwrinst2Input1Read |
-    pwrinst2ExtraRomRead | pwrinst2ExtraRomWriteCycle | pwrinst2EepromWriteCycle |
-    pwrinst2Layer2Vram16Select | pwrinst2Layer2LineSelect | pwrinst2Layer2ScratchSelect |
-    pwrinst2Layer2Vram8Select |
-    pwrinst2Layer0Vram16Select | pwrinst2Layer0LineSelect | pwrinst2Layer0ScratchSelect |
-    pwrinst2Layer0Vram8Select |
-    pwrinst2Layer1Vram16Select | pwrinst2Layer1LineSelect | pwrinst2Layer1ScratchSelect |
-    pwrinst2Layer1Vram8Select |
-    pwrinst2Layer3Vram8Select |
-    pwrinst2SpriteRamSelect | pwrinst2SpriteRegsRead | pwrinst2SpriteRegsWriteCycle |
-    pwrinst2Layer2RegsSelect | pwrinst2Layer0RegsSelect | pwrinst2Layer1RegsSelect |
-    pwrinst2Layer3RegsSelect | pwrinst2SoundAckRead | pwrinst2SoundCmdRead | pwrinst2SoundWriteCycle |
-    pwrinst2EepromRead | pwrinst2PaletteSelect;
-  wire        pwrinst2Dtack =
-    pwrinst2ProgRomRead ? pwrinst2ProgRomComplete :
-    pwrinst2SyncReadSelect ? pwrinst2SyncReadPending :
-    (_cpu_io_as & pwrinst2Select);
-  wire [15:0] pwrinst2EepromData = {12'hFFF, _eeprom_io_serial_sdo ? 4'hF : 4'h7};
-  wire [15:0] pwrinst2IrqCauseData =
-    {13'h0,
-     (pwrinst2SpriteRegsOffset == 24'h0) & ~agalletIrq,
-     ~unknownIrq,
-     ~videoIrq};
-
-  CaveSoundReplyReadLatch pwrinst2SoundReplyReadLatch (
-    .clock       (clock),
-    .reset       (reset),
-    .read_strobe (pwrinst2SoundAckReadStrobe),
-    .fifo_empty  (io_soundCtrl_reply_empty),
-    .fifo_data   (io_soundCtrl_reply),
-    .fifo_pop    (pwrinst2SoundReplyPop),
-    .cpu_data    (pwrinst2SoundReplyData)
-  );
-
-  wire [15:0] pwrinst2ReadData =
-    pwrinst2MainRamSelect ? _mainRam_io_dout :
-    pwrinst2Input0Read ? pwrinst2InputP1 :
-    pwrinst2Input1Read ? pwrinst2InputP2 :
-    pwrinst2ExtraRomRead ? 16'h0000 :
-    pwrinst2Layer2Vram16Select ? _pwrinst2Layer2Vram16_io_portA_dout :
-    pwrinst2Layer2LineSelect ? _pwrinst2Layer2LineRam_io_portA_dout :
-    pwrinst2Layer2ScratchSelect ? pwrinst2Layer2ScratchData :
-    pwrinst2Layer2Vram8Select ? _pwrinst2Layer2Vram8_io_portA_dout :
-    pwrinst2Layer0Vram16Select ? _vram16x16_0_io_portA_dout :
-    pwrinst2Layer0LineSelect ? _lineRam_0_io_portA_dout :
-    pwrinst2Layer0ScratchSelect ? pwrinst2Layer0ScratchData :
-    pwrinst2Layer0Vram8Select ? _vram8x8_0_io_portA_dout :
-    pwrinst2Layer1Vram16Select ? _vram16x16_1_io_portA_dout :
-    pwrinst2Layer1LineSelect ? _lineRam_1_io_portA_dout :
-    pwrinst2Layer1ScratchSelect ? pwrinst2Layer1ScratchData :
-    pwrinst2Layer1Vram8Select ? _vram8x8_1_io_portA_dout :
-    pwrinst2Layer3Vram8Select ? _vram8x8_2_io_portA_dout :
-    pwrinst2SpriteListRamSelect ? _spriteRam_io_portA_dout :
-    pwrinst2SpriteExtraRamSelect ? _pwrinst2SpriteExtraRam_dout :
-    pwrinst2SpriteRegsRead ? (pwrinst2IrqCauseRead ? pwrinst2IrqCauseData : 16'h0000) :
-    pwrinst2Layer2RegsSelect ? pwrinst2Layer2RegsData :
-    pwrinst2Layer0RegsSelect ? _layerRegs_0_io_mem_dout :
-    pwrinst2Layer1RegsSelect ? _layerRegs_1_io_mem_dout :
-    pwrinst2Layer3RegsSelect ? _layerRegs_2_io_mem_dout :
-    pwrinst2SoundAckRead ? pwrinst2SoundReplyData :
-    pwrinst2SoundCmdRead ? 16'h0000 :
-    pwrinst2EepromRead ? pwrinst2EepromData :
-    pwrinst2PaletteSelect ? _paletteRam_io_portA_dout :
-    16'h0000;
-
-`ifdef CAVE_ENABLE_DEBUG_OVERLAY
-  reg  [63:0] pwrinst2DebugMilestones;
-  reg  [23:0] pwrinst2DebugLastAddr;
-  reg  [23:0] pwrinst2DebugLastReadAddr;
-  reg  [23:0] pwrinst2DebugLastWriteAddr;
-  reg  [23:0] pwrinst2DebugFirstUnmappedAddr;
-  reg  [15:0] pwrinst2DebugLastDin;
-  reg  [15:0] pwrinst2DebugLastDout;
-  reg  [7:0]  pwrinst2DebugLastCtrl;
-  reg  [7:0]  pwrinst2DebugLastSelect;
-  reg  [7:0]  pwrinst2DebugFirstUnmappedCtrl;
-  reg  [7:0]  pwrinst2DebugFirstUnmappedSelect;
-  reg         pwrinst2DebugFirstUnmappedValid;
-
-  wire        pwrinst2DebugCpuCycle = gameIsPwrInst2 & (readStrobe | writeStrobe);
-  wire        pwrinst2DebugUnmappedCycle = pwrinst2DebugCpuCycle & ~pwrinst2Select;
-  wire [7:0]  pwrinst2DebugCtrlNow = {
-    io_progRom_valid,
-    pwrinst2Dtack,
-    _cpu_io_rw,
-    _cpu_io_as,
-    _cpu_io_uds,
-    _cpu_io_lds,
-    readStrobe,
-    writeStrobe
-  };
-  wire [7:0]  pwrinst2DebugSelectNow = {
-    pwrinst2ProgRomSelect | pwrinst2ProgRomWrite | pwrinst2ProgRomValid,
-    pwrinst2MainRamSelect,
-    pwrinst2PaletteSelect,
-    pwrinst2Layer0Vram16Select | pwrinst2Layer0LineSelect | pwrinst2Layer0ScratchSelect | pwrinst2Layer0Vram8Select,
-    pwrinst2Layer1Vram16Select | pwrinst2Layer1LineSelect | pwrinst2Layer1ScratchSelect | pwrinst2Layer1Vram8Select,
-    pwrinst2Layer2Vram16Select | pwrinst2Layer2LineSelect | pwrinst2Layer2ScratchSelect | pwrinst2Layer2Vram8Select | pwrinst2Layer3Vram8Select,
-    pwrinst2SpriteRamSelect | pwrinst2SpriteRegsSelect,
-    pwrinst2Input0Read | pwrinst2Input1Read | pwrinst2SoundAckRead | pwrinst2SoundCmdRead | pwrinst2SoundWrite | pwrinst2EepromRead | pwrinst2EepromWrite
-  };
-  wire [63:0] pwrinst2DebugLiveBits = {
-    8'h00,
-    cpuByteAddr,
-    pwrinst2ReadData,
-    pwrinst2DebugCtrlNow,
-    pwrinst2DebugSelectNow
-  };
-  wire [63:0] pwrinst2DebugCpuBits = {
-    pwrinst2DebugFirstUnmappedAddr,
-    pwrinst2DebugLastAddr,
-    pwrinst2DebugFirstUnmappedValid,
-    pwrinst2SyncReadPending,
-    pwrinst2Dtack,
-    pwrinst2DebugUnmappedCycle,
-    pwrinst2DebugFirstUnmappedCtrl[3:0],
-    pwrinst2DebugLastSelect
-  };
-  wire [63:0] pwrinst2DebugWriteBits = {
-    pwrinst2DebugLastWriteAddr,
-    pwrinst2DebugLastReadAddr,
-    pwrinst2DebugLastDout
-  };
-  wire [63:0] pwrinst2DebugDataBits = {
-    pwrinst2DebugLastReadAddr,
-    pwrinst2DebugLastWriteAddr,
-    pwrinst2DebugLastDin
-  };
-  wire [63:0] pwrinst2DebugPaletteBits = {
-    8'h00,
-    pwrinst2DebugFirstUnmappedAddr,
-    pwrinst2DebugFirstUnmappedCtrl,
-    pwrinst2DebugFirstUnmappedSelect,
-    pwrinst2DebugLastCtrl,
-    pwrinst2DebugLastSelect
-  };
-`endif
-
-  always @(posedge clock) begin
-    if (reset | ~gameIsPwrInst2) begin
-      pwrinst2Layer2ScratchData <= 16'h0000;
-      pwrinst2Layer0ScratchData <= 16'h0000;
-      pwrinst2Layer1ScratchData <= 16'h0000;
-      pwrinst2Layer2Regs0 <= 16'h0000;
-      pwrinst2Layer2Regs1 <= 16'h0000;
-      pwrinst2Layer2Regs2 <= 16'h0000;
-      pwrinst2SyncReadPending <= 1'b0;
-    end
-    else if (pwrinst2ControlRestoreWr) begin
-      case (pwrinst2ControlRestoreAddr)
-        32'd0: pwrinst2Layer2ScratchData <= pwrinst2ControlRestoreData;
-        32'd1: pwrinst2Layer0ScratchData <= pwrinst2ControlRestoreData;
-        32'd2: pwrinst2Layer1ScratchData <= pwrinst2ControlRestoreData;
-        32'd3: pwrinst2Layer2Regs0 <= pwrinst2ControlRestoreData;
-        32'd4: pwrinst2Layer2Regs1 <= pwrinst2ControlRestoreData;
-        32'd5: pwrinst2Layer2Regs2 <= pwrinst2ControlRestoreData;
-        32'd6: pwrinst2SyncReadPending <= pwrinst2ControlRestoreData[0];
-        default: begin
-        end
-      endcase
-    end
-    else if (!mainRamStateEnable) begin
-      if (~pwrinst2SyncReadSelect)
-        pwrinst2SyncReadPending <= 1'b0;
-      else if (readStrobe)
-        pwrinst2SyncReadPending <= 1'b1;
-      if (pwrinst2Layer2ScratchSelect & writeStrobe)
-        pwrinst2Layer2ScratchData <= pwrinst2ApplyMask(pwrinst2Layer2ScratchData, _cpu_io_dout, mainRam_io_mask);
-      if (pwrinst2Layer0ScratchSelect & writeStrobe)
-        pwrinst2Layer0ScratchData <= pwrinst2ApplyMask(pwrinst2Layer0ScratchData, _cpu_io_dout, mainRam_io_mask);
-      if (pwrinst2Layer1ScratchSelect & writeStrobe)
-        pwrinst2Layer1ScratchData <= pwrinst2ApplyMask(pwrinst2Layer1ScratchData, _cpu_io_dout, mainRam_io_mask);
-      if (pwrinst2Layer2RegsSelect & writeStrobe) begin
-        case (_cpu_io_addr[1:0])
-          2'h0: pwrinst2Layer2Regs0 <= pwrinst2ApplyMask(pwrinst2Layer2Regs0, pwrinst2LayerRegDin, mainRam_io_mask);
-          2'h1: pwrinst2Layer2Regs1 <= pwrinst2ApplyMask(pwrinst2Layer2Regs1, pwrinst2LayerRegDin, mainRam_io_mask);
-          2'h2: pwrinst2Layer2Regs2 <= pwrinst2ApplyMask(pwrinst2Layer2Regs2, pwrinst2LayerRegDin, mainRam_io_mask);
-          default: begin
-          end
-        endcase
-      end
-    end
-  end
-
-`ifdef CAVE_ENABLE_DEBUG_OVERLAY
-  always @(posedge clock) begin
-    if (reset | ~gameIsPwrInst2) begin
-      pwrinst2DebugMilestones <= 64'd0;
-      pwrinst2DebugLastAddr <= 24'd0;
-      pwrinst2DebugLastReadAddr <= 24'd0;
-      pwrinst2DebugLastWriteAddr <= 24'd0;
-      pwrinst2DebugFirstUnmappedAddr <= 24'd0;
-      pwrinst2DebugLastDin <= 16'd0;
-      pwrinst2DebugLastDout <= 16'd0;
-      pwrinst2DebugLastCtrl <= 8'd0;
-      pwrinst2DebugLastSelect <= 8'd0;
-      pwrinst2DebugFirstUnmappedCtrl <= 8'd0;
-      pwrinst2DebugFirstUnmappedSelect <= 8'd0;
-      pwrinst2DebugFirstUnmappedValid <= 1'b0;
-    end
-    else begin
-      if (pwrinst2DebugCpuCycle) begin
-        pwrinst2DebugLastAddr <= cpuByteAddr;
-        pwrinst2DebugLastCtrl <= pwrinst2DebugCtrlNow;
-        pwrinst2DebugLastSelect <= pwrinst2DebugSelectNow;
-      end
-      if (readStrobe) begin
-        pwrinst2DebugLastReadAddr <= cpuByteAddr;
-        pwrinst2DebugMilestones[5] <= pwrinst2DebugMilestones[5] | (cpuByteAddr == 24'h100000);
-      end
-      if (writeStrobe) begin
-        pwrinst2DebugLastWriteAddr <= cpuByteAddr;
-        pwrinst2DebugLastDout <= _cpu_io_dout;
-        pwrinst2DebugMilestones[6] <= pwrinst2DebugMilestones[6] | (cpuByteAddr == 24'h100000);
-      end
-      if (pwrinst2Dtack)
-        pwrinst2DebugLastDin <= pwrinst2ReadData;
-      if (pwrinst2DebugUnmappedCycle) begin
-        pwrinst2DebugMilestones[63] <= 1'b1;
-        if (~pwrinst2DebugFirstUnmappedValid) begin
-          pwrinst2DebugFirstUnmappedValid <= 1'b1;
-          pwrinst2DebugFirstUnmappedAddr <= cpuByteAddr;
-          pwrinst2DebugFirstUnmappedCtrl <= pwrinst2DebugCtrlNow;
-          pwrinst2DebugFirstUnmappedSelect <= pwrinst2DebugSelectNow;
-        end
-      end
-      pwrinst2DebugMilestones[0] <= pwrinst2DebugMilestones[0] | (pwrinst2ProgRomValid & (cpuByteAddr == 24'h000000));
-      pwrinst2DebugMilestones[1] <= pwrinst2DebugMilestones[1] | (pwrinst2ProgRomValid & (cpuByteAddr == 24'h000002));
-      pwrinst2DebugMilestones[2] <= pwrinst2DebugMilestones[2] | (pwrinst2ProgRomValid & (cpuByteAddr == 24'h000004));
-      pwrinst2DebugMilestones[3] <= pwrinst2DebugMilestones[3] | (pwrinst2ProgRomValid & (cpuByteAddr == 24'h000006));
-      pwrinst2DebugMilestones[4] <= pwrinst2DebugMilestones[4] | (pwrinst2ProgRomValid & (cpuByteAddr >= 24'h000200));
-      pwrinst2DebugMilestones[7] <= pwrinst2DebugMilestones[7] | (writeStrobe & (cpuByteAddr == 24'h40FFE8));
-      pwrinst2DebugMilestones[8] <= pwrinst2DebugMilestones[8] | (pwrinst2PaletteSelect & writeStrobe);
-      pwrinst2DebugMilestones[9] <= pwrinst2DebugMilestones[9] | (pwrinst2PaletteSelect & pwrinst2Dtack);
-      pwrinst2DebugMilestones[10] <= pwrinst2DebugMilestones[10] | (pwrinst2Layer0Vram16Select & writeStrobe);
-      pwrinst2DebugMilestones[11] <= pwrinst2DebugMilestones[11] | (pwrinst2Layer0Vram16Select & pwrinst2Dtack);
-      pwrinst2DebugMilestones[12] <= pwrinst2DebugMilestones[12] | (pwrinst2Layer1Vram16Select & writeStrobe);
-      pwrinst2DebugMilestones[13] <= pwrinst2DebugMilestones[13] | (pwrinst2Layer1Vram16Select & pwrinst2Dtack);
-      pwrinst2DebugMilestones[14] <= pwrinst2DebugMilestones[14] | (pwrinst2Layer2Vram16Select & writeStrobe);
-      pwrinst2DebugMilestones[15] <= pwrinst2DebugMilestones[15] | (pwrinst2Layer2Vram16Select & pwrinst2Dtack);
-      pwrinst2DebugMilestones[16] <= pwrinst2DebugMilestones[16] | (pwrinst2Layer3Vram8Select & writeStrobe);
-      pwrinst2DebugMilestones[17] <= pwrinst2DebugMilestones[17] | (pwrinst2Layer3Vram8Select & pwrinst2Dtack);
-      pwrinst2DebugMilestones[18] <= pwrinst2DebugMilestones[18] | (pwrinst2SpriteListRamSelect & writeStrobe);
-      pwrinst2DebugMilestones[19] <= pwrinst2DebugMilestones[19] | (pwrinst2SpriteListRamSelect & pwrinst2Dtack);
-      pwrinst2DebugMilestones[20] <= pwrinst2DebugMilestones[20] | (pwrinst2SpriteExtraRamSelect & writeStrobe);
-      pwrinst2DebugMilestones[21] <= pwrinst2DebugMilestones[21] | (pwrinst2SpriteExtraRamSelect & pwrinst2Dtack);
-      pwrinst2DebugMilestones[22] <= pwrinst2DebugMilestones[22] | (pwrinst2MainRamSelect & writeStrobe);
-      pwrinst2DebugMilestones[23] <= pwrinst2DebugMilestones[23] | (pwrinst2MainRamSelect & pwrinst2Dtack);
-      pwrinst2DebugMilestones[24] <= pwrinst2DebugMilestones[24] | pwrinst2IrqCauseRead;
-      pwrinst2DebugMilestones[25] <= pwrinst2DebugMilestones[25] | pwrinst2VideoIrqClear;
-      pwrinst2DebugMilestones[26] <= pwrinst2DebugMilestones[26] | pwrinst2UnknownIrqClear;
-      pwrinst2DebugMilestones[27] <= pwrinst2DebugMilestones[27] | pwrinst2SoundWrite;
-      pwrinst2DebugMilestones[28] <= pwrinst2DebugMilestones[28] | pwrinst2SoundAckRead;
-      pwrinst2DebugMilestones[29] <= pwrinst2DebugMilestones[29] | pwrinst2Input0Read;
-      pwrinst2DebugMilestones[30] <= pwrinst2DebugMilestones[30] | pwrinst2Input1Read;
-      pwrinst2DebugMilestones[31] <= pwrinst2DebugMilestones[31] | pwrinst2EepromRead;
-      pwrinst2DebugMilestones[32] <= pwrinst2DebugMilestones[32] | pwrinst2Layer0RegsSelect;
-      pwrinst2DebugMilestones[33] <= pwrinst2DebugMilestones[33] | pwrinst2Layer1RegsSelect;
-      pwrinst2DebugMilestones[34] <= pwrinst2DebugMilestones[34] | pwrinst2Layer2RegsSelect;
-      pwrinst2DebugMilestones[35] <= pwrinst2DebugMilestones[35] | pwrinst2Layer3RegsSelect;
-      pwrinst2DebugMilestones[36] <= pwrinst2DebugMilestones[36] | pwrinst2SyncReadPending;
-      pwrinst2DebugMilestones[37] <= pwrinst2DebugMilestones[37] | (pwrinst2SpriteRegsWrite & (pwrinst2SpriteRegsOffset == 24'h7A));
-      pwrinst2DebugMilestones[38] <= pwrinst2DebugMilestones[38] | (pwrinst2SpriteRegsWrite & (pwrinst2SpriteRegsOffset == 24'h04));
-      pwrinst2DebugMilestones[39] <= pwrinst2DebugMilestones[39] | (pwrinst2SpriteRegsWrite & (pwrinst2SpriteRegsOffset == 24'h06));
-      pwrinst2DebugMilestones[40] <= pwrinst2DebugMilestones[40] | pwrinst2SoundCmdRead;
-      pwrinst2DebugMilestones[41] <= pwrinst2DebugMilestones[41] | pwrinst2SoundWriteCycle;
-    end
-  end
-`endif
+  // (a save state's words 17-19 of the layer and sprite registers)
+  assign io_ssx_regs_q = {pwrinst2Layer2Regs2, pwrinst2Layer2Regs1, pwrinst2Layer2Regs0,
+                          mainRegsCaptureData};
 
   // ---------------------------------------------- Air Gallet, Sailor Moon
   // Cave 68000 for Analogue Pocket: Gazelle's two games (game ids 9 and 10),
-  // decoded apart from the lattice as Power Instinct 2 is above, from
+  // decoded apart from the lattice below (with Power Instinct 2 above), from
   // cave.cpp's sailormn_map:
   //
   //   000000-07ffff, 200000-3fffff  program and data ROM (the image's 4 MB)
@@ -1186,51 +832,78 @@ module Main(
   // the frame, and a swap on each write put the page still being cleared
   // and drawn on screen: its intro's panels flickered.
   wire        gameIsSailormn = (io_gameIndex == 4'd9) | (io_gameIndex == 4'd10);
-  wire        smRead  = gameIsSailormn & _cpu_io_as & _cpu_io_rw;
-  wire        smWrite = gameIsSailormn & _cpu_io_as & ~_cpu_io_rw;
+  wire        gameIsZ80Board = gameIsSailormn | gameIsPwrInst2;
+  wire        smRead  = gameIsZ80Board & _cpu_io_as & _cpu_io_rw;
+  wire        smWrite = gameIsZ80Board & _cpu_io_as & ~_cpu_io_rw;
   wire        smProgRomSelect =
-    gameIsSailormn & _cpu_io_rw &
-    ((cpuByteAddr < 24'h080000) | (cpuByteAddr >= 24'h200000 & cpuByteAddr < 24'h400000));
+    _cpu_io_rw &
+    (gameIsPwrInst2
+       ? (cpuByteAddr < 24'h200000) | (cpuByteAddr[23:20] == 4'h6)
+       : gameIsSailormn &
+         ((cpuByteAddr < 24'h080000) | (cpuByteAddr >= 24'h200000 & cpuByteAddr < 24'h400000)));
   wire        smProgRomValid = smProgRomSelect & _cpu_io_as & io_progRom_valid;
   wire        smProgRomComplete =
     smProgRomValid | (smProgRomSelect & _cpu_io_as & progRomResponsePendingReg);
-  wire        smWorkRamSelect   = gameIsSailormn & cpuByteAddr[23:16] == 8'h10;
-  wire        smPaletteSelect   = gameIsSailormn & cpuByteAddr[23:16] == 8'h40;
-  wire        smSpriteRamSelect = gameIsSailormn & cpuByteAddr[23:16] == 8'h50;
+  wire        smWorkRamSelect   =
+    gameIsPwrInst2 ? cpuByteAddr[23:16] == 8'h40 : gameIsSailormn & cpuByteAddr[23:16] == 8'h10;
+  wire        smExtraRamSelect  = gameIsPwrInst2 & cpuByteAddr[23:16] == 8'hA1;
+  wire        smPaletteSelect   =
+    gameIsPwrInst2 ? cpuByteAddr >= 24'hF00000 & cpuByteAddr < 24'hF05000
+                   : gameIsSailormn & cpuByteAddr[23:16] == 8'h40;
+  wire        smSpriteRamSelect =
+    gameIsPwrInst2 ? cpuByteAddr[23:16] == 8'hA0 : gameIsSailormn & cpuByteAddr[23:16] == 8'h50;
   wire [3:0]  smWordSelect = {4{gameIsSailormn}} & {
     cpuByteAddr == 24'h908000, cpuByteAddr == 24'h510000,
     cpuByteAddr == 24'h410000, cpuByteAddr == 24'h110000};
-  wire        smInput0Select = gameIsSailormn & cpuByteAddr == 24'h600000;
-  wire        smInput1Select = gameIsSailormn & cpuByteAddr == 24'h600002;
+  wire        smInput0Select =
+    gameIsPwrInst2 ? cpuByteAddr == 24'h500000 : gameIsSailormn & cpuByteAddr == 24'h600000;
+  wire        smInput1Select =
+    gameIsPwrInst2 ? cpuByteAddr == 24'h500002 : gameIsSailormn & cpuByteAddr == 24'h600002;
   wire        smEepromWrite  =
-    gameIsSailormn & cpuByteAddr == 24'h700000 & _cpu_io_uds & writeStrobe;
-  // the three layers' windows and the parts of each
-  wire [2:0]  smLayerSelect = {3{gameIsSailormn}} & {
-    cpuByteAddr[23:15] == 9'h120, cpuByteAddr[23:15] == 9'h110, cpuByteAddr[23:15] == 9'h100};
+    gameIsZ80Board & cpuByteAddr == 24'h700000 & _cpu_io_uds & writeStrobe;
+  wire        smEepromSelect = gameIsPwrInst2 & cpuByteAddr == 24'hE80000;
+  // the layers' windows and the parts of each: three, and Power Instinct
+  // 2's MAME layer 2 the fourth; its layer 3 is 8 x 8 VRAM throughout
+  wire [3:0]  smLayerSelect =
+    gameIsPwrInst2
+      ? {cpuByteAddr[23:15] == 9'h100, cpuByteAddr[23:15] == 9'h130,
+         cpuByteAddr[23:15] == 9'h120, cpuByteAddr[23:15] == 9'h110}
+      : {1'b0, {3{gameIsSailormn}} & {
+         cpuByteAddr[23:15] == 9'h120, cpuByteAddr[23:15] == 9'h110, cpuByteAddr[23:15] == 9'h100}};
+  wire [3:0]  smLayer8x8   = {1'b0, gameIsPwrInst2, 2'b00};
   wire [14:0] smLayerOffset = cpuByteAddr[14:0];
   wire        smInVram16   = smLayerOffset < 15'h1000;
   wire        smInLine     = smLayerOffset >= 15'h1000 & smLayerOffset < 15'h1800;
   wire        smInScratch  = smLayerOffset >= 15'h1800 & smLayerOffset < 15'h4000;
   wire        smInVram8    = smLayerOffset >= 15'h4000;
-  wire [2:0]  smVram16Select  = smLayerSelect & {3{smInVram16}};
-  wire [2:0]  smLineSelect    = smLayerSelect & {3{smInLine}};
-  wire [2:0]  smScratchSelect = smLayerSelect & {3{smInScratch}};
-  wire [2:0]  smVram8Select   = smLayerSelect & {3{smInVram8}};
+  wire [3:0]  smVram16Select  = smLayerSelect & ~smLayer8x8 & {4{smInVram16}};
+  wire [3:0]  smLineSelect    = smLayerSelect & ~smLayer8x8 & {4{smInLine}};
+  wire [3:0]  smScratchSelect = smLayerSelect & ~smLayer8x8 & {4{smInScratch}};
+  wire [3:0]  smVram8Select   = smLayerSelect & (smLayer8x8 | {4{smInVram8}});
   wire [12:0] smScratchAddr   = 13'(_cpu_io_addr[12:0] - 13'h0C00);
-  wire [2:0]  smLayerRegsSelect = {3{gameIsSailormn & cpuByteAddr[2:1] != 2'h3}} & {
-    cpuByteAddr[23:3] == 21'h160000, cpuByteAddr[23:3] == 21'h150000,
-    cpuByteAddr[23:3] == 21'h140000};
-  wire        smVideoRegsSelect = gameIsSailormn & cpuByteAddr[23:7] == 17'h17000;
+  wire [3:0]  smLayerRegsSelect = {4{cpuByteAddr[2:1] != 2'h3}} &
+    (gameIsPwrInst2
+       ? {cpuByteAddr[23:3] == 21'h160000, cpuByteAddr[23:3] == 21'h190000,
+          cpuByteAddr[23:3] == 21'h180000, cpuByteAddr[23:3] == 21'h170000}
+       : {1'b0, {3{gameIsSailormn}} & {
+          cpuByteAddr[23:3] == 21'h160000, cpuByteAddr[23:3] == 21'h150000,
+          cpuByteAddr[23:3] == 21'h140000}});
+  wire        smVideoRegsSelect =
+    gameIsPwrInst2 ? cpuByteAddr[23:7] == 17'h15000
+                   : gameIsSailormn & cpuByteAddr[23:7] == 17'h17000;
   wire        smSpriteRegsWrite = smVideoRegsSelect & cpuByteAddr[6:4] == 3'h0 & writeStrobe;
   wire        smIrqCauseSelect  = smVideoRegsSelect & cpuByteAddr[6:3] == 4'h0;
-  wire        smFlagsSelect     = smVideoRegsSelect & cpuByteAddr[6:0] == 7'h6C;
-  wire        smSoundSelect     = smVideoRegsSelect & cpuByteAddr[6:0] == 7'h6E;
+  wire        smFlagsSelect     = gameIsSailormn & smVideoRegsSelect & cpuByteAddr[6:0] == 7'h6C;
+  // (one word both ways on Sailor Moon's board, two on Power Instinct 2's)
+  wire        smSoundSelect     = gameIsSailormn & smVideoRegsSelect & cpuByteAddr[6:0] == 7'h6E;
+  wire        smCommandSelect   = gameIsPwrInst2 ? cpuByteAddr == 24'hE00000 : smSoundSelect;
+  wire        smReplySelect     = gameIsPwrInst2 ? cpuByteAddr == 24'hD80000 : smSoundSelect;
   wire        smVideoIrqClear   = smIrqCauseSelect & readStrobe & cpuByteAddr[2:0] == 3'h4;
   wire        smUnknownIrqClear = smIrqCauseSelect & readStrobe & cpuByteAddr[2:0] == 3'h6;
-  wire        smSoundWrite      = smSoundSelect & writeStrobe;
-  wire        smSoundReplyRead  = smSoundSelect & readStrobe;
+  wire        smSoundWrite      = smCommandSelect & writeStrobe;
+  wire        smSoundReplyRead  = smReplySelect & readStrobe;
 
-  wire [15:0] smScratchDout [0:2];
+  wire [15:0] smScratchDout [0:3];
   reg  [15:0] smWord [0:3];
   reg         smTileBank;
   reg         smAgalletIrq;
@@ -1245,11 +918,12 @@ module Main(
   genvar smK;
 `ifdef CAVE_Z80
   // On the Z80 build the scratchpads are the RAM off the chip (io_xram_*).
-  wire [1:0]  smScratchLayer = smLayerSelect[2] ? 2'd2 : smLayerSelect[1] ? 2'd1 : 2'd0;
-  wire        smScratchAny = |smLayerSelect & smInScratch;
+  wire [1:0]  smScratchLayer = smLayerSelect[3] ? 2'd3 : smLayerSelect[2] ? 2'd2 : smLayerSelect[1] ? 2'd1 : 2'd0;
+  wire        smScratchAny = |(smLayerSelect & ~smLayer8x8) & smInScratch;
   assign smScratchDout[0] = io_xram_dout;
   assign smScratchDout[1] = io_xram_dout;
   assign smScratchDout[2] = io_xram_dout;
+  assign smScratchDout[3] = io_xram_dout;
 `else
   generate
     for (smK = 0; smK < 3; smK = smK + 1) begin : smScratch
@@ -1269,6 +943,7 @@ module Main(
       );
     end
   endgenerate
+  assign smScratchDout[3] = 16'h0000;
 `endif
 
   CaveSoundReplyReadLatch smSoundReplyReadLatch (
@@ -1291,8 +966,12 @@ module Main(
     smWordSelect[1]   ? smWord[1] :
     smWordSelect[2]   ? smWord[2] :
     smWordSelect[3]   ? smWord[3] :
-    smInput0Select    ? inputPort0 :
-    smInput1Select    ? inputPort1 :
+    smInput0Select    ? (gameIsPwrInst2 ? pwrinst2InputP1 : inputPort0) :
+    smInput1Select    ? (gameIsPwrInst2 ? pwrinst2InputP2 : inputPort1) :
+`ifdef CAVE_Z80
+    smExtraRamSelect  ? io_xram_dout :
+`endif
+    smEepromSelect    ? pwrinst2EepromData :
     smVram16Select[0] ? _vram16x16_0_io_portA_dout :
     smLineSelect[0]   ? _lineRam_0_io_portA_dout :
     smScratchSelect[0] ? smScratchDout[0] :
@@ -1305,22 +984,27 @@ module Main(
     smLineSelect[2]   ? _lineRam_2_io_portA_dout :
     smScratchSelect[2] ? smScratchDout[2] :
     smVram8Select[2]  ? _vram8x8_2_io_portA_dout :
+    smVram16Select[3] ? _pwrinst2Layer2Vram16_io_portA_dout :
+    smLineSelect[3]   ? _pwrinst2Layer2LineRam_io_portA_dout :
+    smScratchSelect[3] ? smScratchDout[3] :
+    smVram8Select[3]  ? _pwrinst2Layer2Vram8_io_portA_dout :
+    smLayerRegsSelect[3] ? pwrinst2Layer2RegsData :
     smLayerRegsSelect[0] ? _layerRegs_0_io_mem_dout :
     smLayerRegsSelect[1] ? _layerRegs_1_io_mem_dout :
     smLayerRegsSelect[2] ? _layerRegs_2_io_mem_dout :
     smIrqCauseSelect  ? smIrqCauseData :
     smFlagsSelect     ? {14'h0, io_soundCtrl_reply_empty, 1'b0} :
-    smSoundSelect     ? smSoundReplyData :
+    smReplySelect     ? smSoundReplyData :
     16'h0000;
   // DTACK a clock after AS, as the lattice gives it; the program ROM when
   // its word is back; a sound command 50 us after its strobe.
   wire        smDtack =
     smProgRomSelect ? smProgRomComplete :
-    (smSoundSelect & ~_cpu_io_rw) ? _cpu_io_as & smStallDone :
-    _cpu_io_as & gameIsSailormn;
+    (smCommandSelect & ~_cpu_io_rw) ? _cpu_io_as & smStallDone :
+    _cpu_io_as & gameIsZ80Board;
 
   always @(posedge clock) begin
-    if (reset | ~gameIsSailormn) begin
+    if (reset | ~gameIsZ80Board) begin
       smWord[0] <= 16'h0000;
       smWord[1] <= 16'h0000;
       smWord[2] <= 16'h0000;
@@ -1338,7 +1022,7 @@ module Main(
         if (smWordSelect[2]) smWord[2] <= pwrinst2ApplyMask(smWord[2], _cpu_io_dout, mainRam_io_mask);
         if (smWordSelect[3]) smWord[3] <= pwrinst2ApplyMask(smWord[3], _cpu_io_dout, mainRam_io_mask);
       end
-      if (smEepromWrite)
+      if (smEepromWrite & gameIsSailormn)
         smTileBank <= _cpu_io_dout[8];
       // 2000 us at 32 MHz from the vblank IRQ (held by a save state's freeze)
       if (io_ss_freeze) begin
@@ -1370,6 +1054,29 @@ module Main(
     end
   end
   assign io_ssx_sm_q = {smTileBank, smAgalletIrq, smAgalletCount};
+
+  // Power Instinct 2's MAME layer 2's control words (above)
+  always @(posedge clock) begin
+    if (reset | ~gameIsPwrInst2) begin
+      pwrinst2Layer2Regs0 <= 16'h0000;
+      pwrinst2Layer2Regs1 <= 16'h0000;
+      pwrinst2Layer2Regs2 <= 16'h0000;
+    end
+    else begin
+      if (smLayerRegsSelect[3] & writeStrobe) begin
+        case (_cpu_io_addr[1:0])
+          2'h0: pwrinst2Layer2Regs0 <= pwrinst2ApplyMask(pwrinst2Layer2Regs0, layerRegsMemDin, mainRam_io_mask);
+          2'h1: pwrinst2Layer2Regs1 <= pwrinst2ApplyMask(pwrinst2Layer2Regs1, layerRegsMemDin, mainRam_io_mask);
+          2'h2: pwrinst2Layer2Regs2 <= pwrinst2ApplyMask(pwrinst2Layer2Regs2, layerRegsMemDin, mainRam_io_mask);
+          default: begin
+          end
+        endcase
+      end
+      if (io_ssx_regs_we & io_ssx_regs_a == 5'd17) pwrinst2Layer2Regs0 <= io_ssx_regs_d;
+      if (io_ssx_regs_we & io_ssx_regs_a == 5'd18) pwrinst2Layer2Regs1 <= io_ssx_regs_d;
+      if (io_ssx_regs_we & io_ssx_regs_a == 5'd19) pwrinst2Layer2Regs2 <= io_ssx_regs_d;
+    end
+  end
 
   // The 68000 alone reset 1 ms after the board, between bus cycles (so no
   // program read is left in flight), for a microsecond. The millisecond is
@@ -1796,65 +1503,49 @@ module Main(
   reg  [15:0] tmp_31;
   wire        cs_191 = cpuByteAddr > 24'h8FFFFF & cpuByteAddr < 24'h901000;
   wire        vram16x16_1_io_portA_rd =
-    gameIsSailormn ? smVram16Select[1] & readStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer1Vram16Select & readStrobe :
+    gameIsZ80Board ? smVram16Select[1] & readStrobe :
     gameIsHotdogStorm ? cs_191 & readStrobe : _GEN_169;
   wire        vram16x16_1_io_portA_wr =
-    gameIsSailormn ? smVram16Select[1] & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer1Vram16Select & writeStrobe :
+    gameIsZ80Board ? smVram16Select[1] & writeStrobe :
     gameIsHotdogStorm ? cs_191 & writeStrobe : _GEN_170;
   wire        cs_192 = cpuByteAddr > 24'h900FFF & cpuByteAddr < 24'h901800;
   wire        lineRam_1_io_portA_rd =
-    gameIsSailormn ? smLineSelect[1] & readStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer1LineSelect & readStrobe :
+    gameIsZ80Board ? smLineSelect[1] & readStrobe :
     gameIsHotdogStorm ? cs_192 & readStrobe : _GEN_171;
   wire        lineRam_1_io_portA_wr =
-    gameIsSailormn ? smLineSelect[1] & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer1LineSelect & writeStrobe :
+    gameIsZ80Board ? smLineSelect[1] & writeStrobe :
     gameIsHotdogStorm ? cs_192 & writeStrobe : _GEN_172;
   reg  [15:0] tmp_32;
   wire        cs_194 = cpuByteAddr > 24'h903FFF & cpuByteAddr < 24'h908000;
   wire        vram8x8_1_io_portA_rd =
-    gameIsSailormn ? smVram8Select[1] & readStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer1Vram8Select & readStrobe
-      : gameIsMazinger ? mazingerLayer1Vram8Read
+    gameIsZ80Board ? smVram8Select[1] & readStrobe : gameIsMazinger ? mazingerLayer1Vram8Read
       : gameIsHotdogStorm ? cs_194 & readStrobe : _GEN_173;
   wire        vram8x8_1_io_portA_wr =
-    gameIsSailormn ? smVram8Select[1] & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer1Vram8Select & writeStrobe
-      : gameIsMazinger ? mazingerLayer1Vram8Write
+    gameIsZ80Board ? smVram8Select[1] & writeStrobe : gameIsMazinger ? mazingerLayer1Vram8Write
       : gameIsHotdogStorm ? cs_194 & writeStrobe : _GEN_174;
   reg  [15:0] tmp_33;
   wire        cs_196 = cpuByteAddr > 24'h97FFFF & cpuByteAddr < 24'h981000;
   wire        vram16x16_2_io_portA_rd =
-    gameIsSailormn ? smVram16Select[2] & readStrobe :
-    gameIsPwrInst2 ? 1'b0 :
+    gameIsZ80Board ? smVram16Select[2] & readStrobe :
     gameIsHotdogStorm ? cs_196 & readStrobe : _GEN_175;
   wire        vram16x16_2_io_portA_wr =
-    gameIsSailormn ? smVram16Select[2] & writeStrobe :
-    gameIsPwrInst2 ? 1'b0 :
+    gameIsZ80Board ? smVram16Select[2] & writeStrobe :
     gameIsHotdogStorm ? cs_196 & writeStrobe : _GEN_176;
   wire        cs_197 = cpuByteAddr > 24'h980FFF & cpuByteAddr < 24'h981800;
   wire        lineRam_2_io_portA_rd =
-    gameIsSailormn ? smLineSelect[2] & readStrobe :
-    gameIsPwrInst2 ? 1'b0 :
+    gameIsZ80Board ? smLineSelect[2] & readStrobe :
     gameIsHotdogStorm ? cs_197 & readStrobe : _GEN_177;
   wire        lineRam_2_io_portA_wr =
-    gameIsSailormn ? smLineSelect[2] & writeStrobe :
-    gameIsPwrInst2 ? 1'b0 :
+    gameIsZ80Board ? smLineSelect[2] & writeStrobe :
     gameIsHotdogStorm ? cs_197 & writeStrobe : _GEN_178;
   reg  [15:0] tmp_34;
   wire        cs_199 = cpuByteAddr > 24'h983FFF & cpuByteAddr < 24'h988000;
   wire        vram8x8_2_io_portA_rd =
-    gameIsSailormn ? smVram8Select[2] & readStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer3Vram8Select & readStrobe
-      : gameIsHotdogStorm ? cs_199 & readStrobe : _GEN_179;
+    gameIsZ80Board ? smVram8Select[2] & readStrobe : gameIsHotdogStorm ? cs_199 & readStrobe : _GEN_179;
   wire        vram8x8_2_io_portA_wr =
-    gameIsSailormn ? smVram8Select[2] & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer3Vram8Select & writeStrobe
-      : gameIsHotdogStorm ? cs_199 & writeStrobe : _GEN_180;
+    gameIsZ80Board ? smVram8Select[2] & writeStrobe : gameIsHotdogStorm ? cs_199 & writeStrobe : _GEN_180;
   wire [12:0] vram8x8_2_io_portA_addr =
-    gameIsPwrInst2 | gameIsSailormn ? _cpu_io_addr[12:0] :
+    gameIsZ80Board ? _cpu_io_addr[12:0] :
     gameIsHotdogStorm | gameIsGuwange | gameIsGaia | gameIsEsprade
       ? _cpu_io_addr[12:0]
       : _GEN_66;
@@ -1869,63 +1560,43 @@ module Main(
   wire        _GEN_205 = gameIsHotdogStorm ? cs_206 & writeStrobe : _GEN_183;
   wire        cs_207 = cpuByteAddr > 24'hB7FFFF & cpuByteAddr < 24'hB80006;
   wire        layerRegs_1_io_mem_wr =
-    gameIsSailormn ? smLayerRegsSelect[1] & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer1RegsSelect & writeStrobe
-      : gameIsMazinger ? mazingerLayer1RegsWrite
+    gameIsZ80Board ? smLayerRegsSelect[1] & writeStrobe : gameIsMazinger ? mazingerLayer1RegsWrite
       : gameIsHotdogStorm ? cs_207 & writeStrobe : _GEN_184;
   wire        cs_208 = cpuByteAddr > 24'hBFFFFF & cpuByteAddr < 24'hC00006;
   wire        layerRegs_2_io_mem_wr =
-    gameIsSailormn ? smLayerRegsSelect[2] & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer3RegsSelect & writeStrobe
-      : gameIsHotdogStorm ? cs_208 & writeStrobe : _GEN_185;
+    gameIsZ80Board ? smLayerRegsSelect[2] & writeStrobe : gameIsHotdogStorm ? cs_208 & writeStrobe : _GEN_185;
   wire        cs_213 = cpuByteAddr > 24'hEFFFFF & cpuByteAddr < 24'hF10000;
   wire        _GEN_206 = gameIsHotdogStorm ? cs_213 & readStrobe : _GEN_161;
   wire        _GEN_207 = gameIsHotdogStorm ? cs_213 & writeStrobe : _GEN_162;
   wire        cs_214 = cpuByteAddr < 24'h100000;
   wire        cs_215 = (|(_cpu_io_addr[22:19])) & cpuByteAddr < 24'h110000;
   wire        mainRam_io_rd =
-    gameIsSailormn ? smWorkRamSelect & readStrobe
-      : gameIsPwrInst2 ? pwrinst2MainRamSelect & readStrobe
-      : gameIsMazinger ? mazingerMainRamRead
+    gameIsZ80Board ? smWorkRamSelect & readStrobe : gameIsMazinger ? mazingerMainRamRead
       : gameIsUopoko ? cs_215 & readStrobe : _GEN_190;
   wire        mainRam_io_wr =
-    gameIsSailormn ? smWorkRamSelect & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2MainRamSelect & writeStrobe
-      : gameIsMazinger ? mazingerMainRamWrite
+    gameIsZ80Board ? smWorkRamSelect & writeStrobe : gameIsMazinger ? mazingerMainRamWrite
       : gameIsUopoko ? cs_215 & writeStrobe : _GEN_191;
   wire        cs_216 = cpuByteAddr > 24'h2FFFFF & cpuByteAddr < 24'h300004;
   wire        cs_217 = (|(_cpu_io_addr[22:21])) & cpuByteAddr < 24'h410000;
   wire        spriteRam_io_portA_rd =
-    gameIsSailormn ? smSpriteRamSelect & readStrobe
-      : gameIsPwrInst2 ? pwrinst2SpriteListRamSelect & readStrobe
-      : gameIsMazinger ? mazingerSpriteRamRead
+    gameIsZ80Board ? smSpriteRamSelect & readStrobe : gameIsMazinger ? mazingerSpriteRamRead
       : gameIsUopoko ? cs_217 & readStrobe : _GEN_206;
   wire        spriteRam_io_portA_wr =
-    gameIsSailormn ? smSpriteRamSelect & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2SpriteListRamSelect & writeStrobe
-      : gameIsMazinger ? mazingerSpriteRamWrite
+    gameIsZ80Board ? smSpriteRamSelect & writeStrobe : gameIsMazinger ? mazingerSpriteRamWrite
       : gameIsUopoko ? cs_217 & writeStrobe : _GEN_207;
   wire        cs_218 = cpuByteAddr > 24'h4FFFFF & cpuByteAddr < 24'h501000;
-  wire        vram16x16_0_io_portA_rd = gameIsSailormn ? smVram16Select[0] & readStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer0Vram16Select & readStrobe : gameIsUopoko ? cs_218 & readStrobe : _GEN_195;
-  wire        vram16x16_0_io_portA_wr = gameIsSailormn ? smVram16Select[0] & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer0Vram16Select & writeStrobe : gameIsUopoko ? cs_218 & writeStrobe : _GEN_196;
+  wire        vram16x16_0_io_portA_rd = gameIsZ80Board ? smVram16Select[0] & readStrobe : gameIsUopoko ? cs_218 & readStrobe : _GEN_195;
+  wire        vram16x16_0_io_portA_wr = gameIsZ80Board ? smVram16Select[0] & writeStrobe : gameIsUopoko ? cs_218 & writeStrobe : _GEN_196;
   wire        cs_219 = cpuByteAddr > 24'h500FFF & cpuByteAddr < 24'h501800;
-  wire        lineRam_0_io_portA_rd = gameIsSailormn ? smLineSelect[0] & readStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer0LineSelect & readStrobe : gameIsUopoko ? cs_219 & readStrobe : _GEN_197;
-  wire        lineRam_0_io_portA_wr = gameIsSailormn ? smLineSelect[0] & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer0LineSelect & writeStrobe : gameIsUopoko ? cs_219 & writeStrobe : _GEN_198;
+  wire        lineRam_0_io_portA_rd = gameIsZ80Board ? smLineSelect[0] & readStrobe : gameIsUopoko ? cs_219 & readStrobe : _GEN_197;
+  wire        lineRam_0_io_portA_wr = gameIsZ80Board ? smLineSelect[0] & writeStrobe : gameIsUopoko ? cs_219 & writeStrobe : _GEN_198;
   reg  [15:0] tmp_36;
   wire        cs_221 = cpuByteAddr > 24'h503FFF & cpuByteAddr < 24'h508000;
   wire        vram8x8_0_io_portA_rd =
-    gameIsSailormn ? smVram8Select[0] & readStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer0Vram8Select & readStrobe
-      : gameIsMazinger ? mazingerLayer0Vram8Read
+    gameIsZ80Board ? smVram8Select[0] & readStrobe : gameIsMazinger ? mazingerLayer0Vram8Read
       : gameIsUopoko ? cs_221 & readStrobe : _GEN_199;
   wire        vram8x8_0_io_portA_wr =
-    gameIsSailormn ? smVram8Select[0] & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer0Vram8Select & writeStrobe
-      : gameIsMazinger ? mazingerLayer0Vram8Write
+    gameIsZ80Board ? smVram8Select[0] & writeStrobe : gameIsMazinger ? mazingerLayer0Vram8Write
       : gameIsUopoko ? cs_221 & writeStrobe : _GEN_200;
   reg  [15:0] tmp_37;
   wire [63:0] mainControlWord0 = {tmp_3, tmp_2, tmp_1, tmp};
@@ -1957,7 +1628,6 @@ module Main(
     mainControlWord6, mainControlWord5, mainControlWord4, mainControlWord3,
     mainControlWord2, mainControlWord1, mainControlWord0
   };
-  assign io_ssx_regs_q = mainRegsCaptureData;
   wire [895:0] mainControlCaptureData = {
     {35'd0, serviceState},
     {40'd0, coin2State},
@@ -1995,9 +1665,7 @@ module Main(
 
   wire        cs_224 = cpuByteAddr > 24'h5FFFFF & cpuByteAddr < 24'h600010;
   wire        spriteRegs_io_mem_wr =
-    gameIsSailormn ? smSpriteRegsWrite
-      : gameIsPwrInst2 ? pwrinst2SpriteRegsWrite
-      : gameIsMazinger ? mazingerSpriteRegsWrite
+    gameIsZ80Board ? smSpriteRegsWrite : gameIsMazinger ? mazingerSpriteRegsWrite
       : gameIsUopoko ? mem_7_wr : _GEN_201;
   wire [2:0]  spriteRegs_io_mem_addr =
     gameIsUopoko | gameIsHotdogStorm | gameIsGuwange | gameIsGaia | gameIsEsprade | gameIsDoDonPachi
@@ -2008,23 +1676,17 @@ module Main(
   wire        _GEN_209 = cpuByteAddr > 24'h600007 & cpuByteAddr < 24'h600009 & writeStrobe;
   wire        cs_227 = cpuByteAddr > 24'h6FFFFF & cpuByteAddr < 24'h700006;
   wire        layerRegs_0_io_mem_wr =
-    gameIsSailormn ? smLayerRegsSelect[0] & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2Layer0RegsSelect & writeStrobe
-      : gameIsMazinger ? mazingerLayer0RegsWrite
+    gameIsZ80Board ? smLayerRegsSelect[0] & writeStrobe : gameIsMazinger ? mazingerLayer0RegsWrite
       : gameIsUopoko ? cs_227 & writeStrobe : _GEN_205;
   wire        cs_228 = _cpu_io_addr[22] & cpuByteAddr < 24'h810000;
   wire        paletteRam_io_portA_rd =
-    gameIsSailormn ? smPaletteSelect & readStrobe
-      : gameIsPwrInst2 ? pwrinst2PaletteSelect & readStrobe
-      : gameIsMazinger ? mazingerPaletteRead
+    gameIsZ80Board ? smPaletteSelect & readStrobe : gameIsMazinger ? mazingerPaletteRead
       : gameIsUopoko ? cs_228 & readStrobe : _GEN_192;
   wire        paletteRam_io_portA_wr =
-    gameIsSailormn ? smPaletteSelect & writeStrobe
-      : gameIsPwrInst2 ? pwrinst2PaletteSelect & writeStrobe
-      : gameIsMazinger ? mazingerPaletteWrite
+    gameIsZ80Board ? smPaletteSelect & writeStrobe : gameIsMazinger ? mazingerPaletteWrite
       : gameIsUopoko ? cs_228 & writeStrobe : _GEN_193;
   wire [14:0] paletteRam_io_portA_addr =
-    gameIsPwrInst2 | gameIsSailormn ? _cpu_io_addr[14:0]
+    gameIsZ80Board ? _cpu_io_addr[14:0]
       : gameIsMazinger ? mazingerPaletteRamAddr
       : gameIsUopoko ? _cpu_io_addr[14:0] : _GEN_194;
   wire        _GEN_210 = videoVBlankRising | videoIrq;
@@ -2263,9 +1925,7 @@ module Main(
   wire        _GEN_418 = cs_212 & readStrobe;
   wire        _GEN_419 = cs_214 & _cpu_io_rw & io_progRom_valid;
   wire        progRomResponseValid =
-    gameIsSailormn ? smProgRomValid
-      : gameIsPwrInst2 ? pwrinst2ProgRomValid
-      : gameIsUopoko ? _GEN_419
+    gameIsZ80Board ? smProgRomValid : gameIsUopoko ? _GEN_419
       : gameIsHotdogStorm ? _GEN_409
       : gameIsGuwange ? _GEN_381
       : gameIsGaia ? _GEN_359
@@ -2290,9 +1950,7 @@ module Main(
   wire        _GEN_429 = gameIsGuwange ? cs_179 & writeStrobe : _GEN_428;
   wire        _GEN_430 = gameIsHotdogStorm ? cs_211 & writeStrobe : _GEN_429;
   assign eepromMem_wr =
-    gameIsSailormn ? smEepromWrite
-      : gameIsPwrInst2 ? pwrinst2EepromWrite
-      : gameIsMazinger ? mazingerEepromWrite
+    gameIsZ80Board ? smEepromWrite : gameIsMazinger ? mazingerEepromWrite
       : gameIsUopoko ? cs_231 & writeStrobe : _GEN_430;
   wire        cs_120 = cpuByteAddr > 24'h5017FF & cpuByteAddr < 24'h504000;
   wire        cs_122 = cpuByteAddr > 24'h507FFF & cpuByteAddr < 24'h510000;
@@ -2581,30 +2239,22 @@ module Main(
 
       if (!io_ss_freeze) begin
       videoIrq <=
-        gameIsSailormn
+        gameIsZ80Board
           ? (videoIrq | videoVBlankRising) & ~smVideoIrqClear
-        : gameIsPwrInst2
-          ? (videoIrq | videoVBlankRising) & ~pwrinst2VideoIrqClear
         : gameIsMazinger
           ? videoVBlankRising | (videoIrq & ~mazingerVideoIrqClear)
           : _GEN_421 ? ~(_offset_T_222 == 24'h4 | _GEN_412) & _GEN_385 : ~_GEN_412 & _GEN_385;
       agalletIrq <= videoVBlankRising | (~videoVBlankFalling & agalletIrq);
       unknownIrq <=
-        gameIsSailormn
+        gameIsZ80Board
           ? unknownIrq & ~smUnknownIrqClear
-        : gameIsPwrInst2
-          ? unknownIrq & ~pwrinst2UnknownIrqClear
         : gameIsMazinger
           ? (unknownIrq | videoVBlankRising) & ~mazingerUnknownIrqClear
           : _GEN_421 ? ~(_offset_T_222 == 24'h6 | _GEN_413) & _GEN_386 : ~_GEN_413 & _GEN_386;
       end
-      if (gameIsSailormn) begin
+      if (gameIsZ80Board) begin
         if (smRead & ~smProgRomSelect)
           dinReg <= smReadData;
-      end
-      else if (gameIsPwrInst2) begin
-        if (pwrinst2Dtack && !pwrinst2ProgRomRead)
-          dinReg <= pwrinst2ReadData;
       end
       else if (gameIsMazinger) begin
         if (mazingerReadDataValid)
@@ -4704,10 +4354,8 @@ module Main(
       else if (_GEN_218)
         dinReg <= 16'h0;
       dtackReg <=
-        gameIsSailormn
+        gameIsZ80Board
           ? smDtack
-        : gameIsPwrInst2
-          ? pwrinst2Dtack
         : gameIsMazinger
           ? mazingerDtack
           : gameIsUopoko
@@ -4952,6 +4600,10 @@ module Main(
   assign io_ss_reconstruction_ready = 1'b1;
   assign mainSaveStateOwners[0].ack = 1'b0;
   assign mainSaveStateOwners[0].data_out = 64'd0;
+  assign mainSaveStateOwners[13].ack = 1'b0;
+  assign mainSaveStateOwners[13].data_out = 64'd0;
+  assign mainSaveStateOwners[20].ack = 1'b0;
+  assign mainSaveStateOwners[20].data_out = 64'd0;
   EEPROM eeprom (
     .clock         (clock),
     .reset         (reset),
@@ -5025,14 +4677,18 @@ module Main(
   assign mainRamPhysicalDin = highScoreRamOwned
     ? highScoreRamDin : mainRamSaveStateDin;
 `ifdef CAVE_Z80
-  // The main RAM and the scratchpads off the chip: the 68000 makes one
-  // access at a time, so the two share the port; which one by the address.
-  assign io_xram_rd   = mainRamPhysicalRd | (|(smScratchSelect & {3{readStrobe}}));
-  assign io_xram_wr   = mainRamPhysicalWr | (|(smScratchSelect & {3{writeStrobe}}));
-  assign io_xram_addr = smScratchAny ? {1'b1, smScratchLayer, smScratchAddr}
-                                     : {1'b0, _mainRam_io_addr};
-  assign io_xram_mask = smScratchAny ? mainRam_io_mask : mainRamPhysicalMask;
-  assign io_xram_din  = smScratchAny ? _cpu_io_dout : mainRamPhysicalDin;
+  // The main RAM, the scratchpads and Power Instinct 2's second sprite RAM
+  // off the chip: the 68000 makes one access at a time, so they share the
+  // port; which one by the address.
+  wire        xramOther = smScratchAny | smExtraRamSelect;
+  wire        xramOtherSelect = |smScratchSelect | smExtraRamSelect;
+  assign io_xram_rd   = mainRamPhysicalRd | (xramOtherSelect & readStrobe);
+  assign io_xram_wr   = mainRamPhysicalWr | (xramOtherSelect & writeStrobe);
+  assign io_xram_addr = smExtraRamSelect ? {2'b10, _cpu_io_addr[14:0]}
+                      : smScratchAny ? {2'b01, smScratchLayer, smScratchAddr}
+                                     : {2'b00, _mainRam_io_addr};
+  assign io_xram_mask = xramOther ? mainRam_io_mask : mainRamPhysicalMask;
+  assign io_xram_din  = xramOther ? _cpu_io_dout : mainRamPhysicalDin;
   assign _mainRam_io_dout = io_xram_dout;
 `else
   CaveSinglePortRam #(
@@ -5051,31 +4707,10 @@ module Main(
   );
   assign io_xram_rd   = 1'b0;
   assign io_xram_wr   = 1'b0;
-  assign io_xram_addr = 16'd0;
+  assign io_xram_addr = 17'd0;
   assign io_xram_mask = 2'd0;
   assign io_xram_din  = 16'd0;
 `endif
-  assign _pwrinst2SpriteExtraRam_addr = _cpu_io_addr[14:0];
-  CaveSaveStateSinglePortRam #(
-    .ADDR_WIDTH  (15),
-    .DATA_WIDTH  (16),
-    .DEPTH       (0),
-    .MASK_ENABLE (1),
-    .SS_IDX      (8'd19)
-  ) pwrinst2SpriteExtraRam (
-    .clock          (clock),
-    .reset          (reset),
-    .state_enable   (mainRamStateEnable),
-    .restore_enable (io_ss_restore_enable),
-    .rd             (pwrinst2SpriteExtraRamSelect & readStrobe),
-    .wr             (pwrinst2SpriteExtraRamSelect & writeStrobe),
-    .addr           (_pwrinst2SpriteExtraRam_addr),
-    .mask           (mainRam_io_mask),
-    .din            (_cpu_io_dout),
-    .dout           (_pwrinst2SpriteExtraRam_dout),
-    .blocked_access (),
-    .ssbus          (mainSaveStateOwners[13])
-  );
   assign _spriteRam_io_portA_addr = _cpu_io_addr[14:0];
   CaveSaveStateTrueDualPortRam #(
     .ADDR_WIDTH_A (15),
@@ -5369,8 +5004,8 @@ module Main(
     .reset   (reset),
     .state_enable   (mainRamStateEnable),
     .restore_enable (io_ss_restore_enable),
-    .rd_a    (pwrinst2Layer2Vram8Select & readStrobe),
-    .wr_a    (pwrinst2Layer2Vram8Select & writeStrobe),
+    .rd_a    (smVram8Select[3] & readStrobe),
+    .wr_a    (smVram8Select[3] & writeStrobe),
     .addr_a  (_cpu_io_addr[12:0]),
     .mask_a  (mainRam_io_mask),
     .din_a   (_cpu_io_dout),
@@ -5396,8 +5031,8 @@ module Main(
     .reset   (reset),
     .state_enable   (mainRamStateEnable),
     .restore_enable (io_ss_restore_enable),
-    .rd_a    (pwrinst2Layer2Vram16Select & readStrobe),
-    .wr_a    (pwrinst2Layer2Vram16Select & writeStrobe),
+    .rd_a    (smVram16Select[3] & readStrobe),
+    .wr_a    (smVram16Select[3] & writeStrobe),
     .addr_a  (_cpu_io_addr[10:0]),
     .mask_a  (mainRam_io_mask),
     .din_a   (_cpu_io_dout),
@@ -5423,8 +5058,8 @@ module Main(
     .reset   (reset),
     .state_enable   (mainRamStateEnable),
     .restore_enable (io_ss_restore_enable),
-    .rd_a    (pwrinst2Layer2LineSelect & readStrobe),
-    .wr_a    (pwrinst2Layer2LineSelect & writeStrobe),
+    .rd_a    (smLineSelect[3] & readStrobe),
+    .wr_a    (smLineSelect[3] & writeStrobe),
     .addr_a  (_cpu_io_addr[9:0]),
     .mask_a  (mainRam_io_mask),
     .din_a   (_cpu_io_dout),
@@ -5436,30 +5071,18 @@ module Main(
     .blocked_access (),
     .ssbus   (mainSaveStateOwners[16])
   );
-  CaveSaveStateRegisterPort #(
-    .WIDTH        (16),
-    .COUNT        (7),
-    .SS_IDX       (8'd23),
-    .STREAM_WIDTH (2'd1)
-  ) pwrinst2ControlState (
-    .clk            (clock),
-    .reset          (reset),
-    .state_enable   (mainRamStateEnable),
-    .restore_enable (io_ss_restore_enable),
-    .capture_data   (pwrinst2ControlCaptureData),
-    .restore_wr     (pwrinst2ControlRestoreWr),
-    .restore_addr   (pwrinst2ControlRestoreAddr),
-    .restore_data   (pwrinst2ControlRestoreData),
-    .blocked_access (pwrinst2ControlBlockedAccess),
-    .ssbus          (mainSaveStateOwners[20])
-  );
   CaveSaveStateTrueDualPortRam #(
     .ADDR_WIDTH_A (15),
     .ADDR_WIDTH_B (15),
     .DATA_WIDTH_A (16),
     .DATA_WIDTH_B (16),
+`ifdef CAVE_PWR
+    .DEPTH_A      (10240),              // f00000-f04fff
+    .DEPTH_B      (10240),
+`else
     .DEPTH_A      (0),
     .DEPTH_B      (0),
+`endif
     .MASK_ENABLE  (1),
     .SS_IDX       (8'd6)
   ) paletteRam (
@@ -5624,23 +5247,13 @@ module Main(
   assign io_ss_blocked_access =
     mainRamBlockedAccess |
     mainControlBlockedAccess |
-    mainRegsBlockedAccess |
-    pwrinst2ControlBlockedAccess;
-`ifdef CAVE_ENABLE_DEBUG_OVERLAY
-  assign io_debug_pipeline = gameIsPwrInst2 ? pwrinst2DebugMilestones : 64'd0;
-  assign io_debug_cpu = gameIsPwrInst2 ? pwrinst2DebugCpuBits : 64'd0;
-  assign io_debug_writes = gameIsPwrInst2 ? pwrinst2DebugWriteBits : 64'd0;
-  assign io_debug_data = gameIsPwrInst2 ? pwrinst2DebugDataBits : 64'd0;
-  assign io_debug_live = gameIsPwrInst2 ? pwrinst2DebugLiveBits : 64'd0;
-  assign io_debug_palette = gameIsPwrInst2 ? pwrinst2DebugPaletteBits : 64'd0;
-`else
+    mainRegsBlockedAccess;
   assign io_debug_pipeline = 64'd0;
   assign io_debug_cpu = 64'd0;
   assign io_debug_writes = 64'd0;
   assign io_debug_data = 64'd0;
   assign io_debug_live = 64'd0;
   assign io_debug_palette = 64'd0;
-`endif
   assign io_soundCtrl_oki_0_wr = gameIsDonPachi & cs_49 & writeStrobe;
   assign io_soundCtrl_oki_0_din = _cpu_io_dout;
   assign io_soundCtrl_oki_1_wr = gameIsDonPachi & cs_50 & writeStrobe;
@@ -5652,29 +5265,23 @@ module Main(
   assign io_soundCtrl_ymz_wr = gameIsUopoko ? cs_216 & writeStrobe : _GEN_182;
   assign io_soundCtrl_ymz_addr = _cpu_io_addr;
   assign io_soundCtrl_ymz_din = _cpu_io_dout;
-  assign io_soundCtrl_req = gameIsSailormn ? smSoundWrite : pwrinst2SoundWrite;
+  assign io_soundCtrl_req = smSoundWrite;
   assign io_soundCtrl_data = _cpu_io_dout;
-  assign io_soundCtrl_reply_rd = gameIsSailormn ? smSoundReplyPop : pwrinst2SoundReplyPop;
+  assign io_soundCtrl_reply_rd = smSoundReplyPop;
   assign io_layer2TileBank = smTileBank;
   // the 68000's address strobe, for the Pocket shell's count of its waits
   assign io_cpu_as = _cpu_io_as;
   assign io_progRom_rd =
-    gameIsSailormn ? smProgRomSelect & readStrobe
-      : gameIsPwrInst2 ? pwrinst2ProgRomRead
-      : gameIsMazinger ? mazingerProgRomRead
+    gameIsZ80Board ? smProgRomSelect & readStrobe : gameIsMazinger ? mazingerProgRomRead
       : gameIsUopoko ? cs_214 & readStrobe : _GEN_189;
   assign io_progRom_addr =
-    gameIsSailormn
+    gameIsZ80Board
       ? cpuByteAddr[21:0]
-      : gameIsPwrInst2
-      ? {pwrinst2ExtraRomRead, _cpu_io_addr[19:0], 1'b0}
       : (gameIsMazinger & mazingerExtraRomSelect)
         ? {2'b01, cpuByteAddr[18:0]}
         : {2'b00, _cpu_io_addr[18:0], 1'b0};
   assign io_spriteFrameBufferSwap =
-    gameIsSailormn ? videoVBlankRising & ~io_ss_freeze
-      : gameIsPwrInst2 ? videoVBlankRising
-      : gameIsMazinger ? videoVBlankRising
+    gameIsZ80Board ? videoVBlankRising & ~io_ss_freeze : gameIsMazinger ? videoVBlankRising
       : gameIsUopoko ? _GEN_209 | _GEN_203 | _GEN_160 : _GEN_203 | _GEN_160;
 
 `ifdef CAVE_ESPRADE_SERVICE_DIAGNOSTICS

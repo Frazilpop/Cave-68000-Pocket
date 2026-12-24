@@ -5,6 +5,7 @@
 #   sim/ddonpach/build.sh --pocket [extra verilator args]
 #   sim/ddonpach/build.sh [--pocket] --oki [extra verilator args]
 #   sim/ddonpach/build.sh [--pocket] --z80 [extra verilator args]
+#   sim/ddonpach/build.sh [--pocket] --pwr [extra verilator args]
 # The binary is build/obj_ddonpach/tb_ddonpach: the board with behavioural
 # memories in upstream's protocols. --oki builds the board as the DonPachi
 # bitstream has it (CAVE_OKI: SoundOki in place of the YMZ280B), into
@@ -12,10 +13,13 @@
 # --z80 builds it as the Air Gallet and Sailor Moon bitstream has it
 # (CAVE_Z80: game ids 9 and 10, the Z80 sound board in place of the
 # YMZ280B), into build/obj_z80/ (with --pocket build/obj_pocket_z80/).
+# --pwr builds it as the Power Instinct 2 and Gogetsuji Legends bitstream has
+# it (CAVE_PWR beside CAVE_Z80: game ids 7 and 8), into build/obj_pwr/ (with
+# --pocket build/obj_pocket_pwr/).
 # --anz (last, with none of the others) builds the reference with the shell's
 # pocket_analogizer and RndMnkIII's module (pocket/src/fpga/analogizer/) on
 # the board's raster, into build/obj_anz/: tb_ddonpach's --anz-* options.
-# --video (after --pocket and --z80) puts the shell's pocket_video on the
+# --video (after --pocket and --z80 or --pwr) puts the shell's pocket_video on the
 # board's raster, with release 1.2.0's beside it as the reference (git show,
 # the module renamed), into build/obj_pocket_video/ (build/obj_pocket_z80_video/):
 # tb_pocket then checks the Pocket's video bus, clock by clock (--underscan).
@@ -35,10 +39,11 @@
 set -euo pipefail
 # a Quartus compile already running is waited for (tools/wait_quartus.sh)
 tools/wait_quartus.sh
-pocket=0 oki=0 z80=0
+pocket=0 oki=0 z80=0 pwr=0
 if [ "${1:-}" = "--pocket" ]; then pocket=1; shift; fi
 if [ "${1:-}" = "--oki" ]; then oki=1; shift; fi
 if [ "${1:-}" = "--z80" ]; then z80=1; shift; fi
+if [ "${1:-}" = "--pwr" ]; then z80=1; pwr=1; shift; fi
 video=0
 if [ "${1:-}" = "--video" ]; then video=1; shift; fi
 anz=0
@@ -55,6 +60,7 @@ common=(--cc --exe --build -j 0 -O3 --x-assign fast --x-initial 0 --noassert
   $tv80/tv80_core.v $tv80/tv80_alu.v $tv80/tv80_mcode.v $tv80/tv80_reg.v)
 if [ "$oki" = 1 ]; then common+=(+define+CAVE_OKI -CFLAGS -DCAVE_OKI); fi
 if [ "$z80" = 1 ]; then common+=(+define+CAVE_Z80 -CFLAGS -DCAVE_Z80); fi
+if [ "$pwr" = 1 ]; then common+=(+define+CAVE_PWR -CFLAGS -DCAVE_PWR); fi
 if [ "$anz" = 1 ]; then
   # scandoubler.v's colour-depth branch for a remainder it never has here
   # selects zero bits, which Quartus passes over and Verilator refuses: the
@@ -77,7 +83,8 @@ if [ "$video" = 1 ]; then
     pocket/src/fpga/core/pocket_video.sv build/tmp/pocket_video_ref.sv)
 fi
 bridge_model() {
-  verilator --cc --build -j 0 -O2 --x-assign fast --x-initial 0 \
+  local size=(); [ "$pwr" = 1 ] && size=(-GSIZE=393216)      # its file is 0x60000 bytes
+  verilator --cc --build -j 0 -O2 --x-assign fast --x-initial 0 ${size[@]+"${size[@]}"} \
     -Wno-fatal -Wno-lint -Wno-style --prefix Vbridge --top-module pocket_state -Mdir "$1/bridge" \
     -CFLAGS -O2 pocket/src/fpga/core/pocket_state.sv third_party/pocket-utils/ip/data_loader.sv \
     sim/ddonpach/dcfifo.sv pocket/src/fpga/apf/common.v > "$1/bridge.log" 2>&1 ||
@@ -87,6 +94,7 @@ if [ "$pocket" = 1 ]; then
   obj=${OBJ:-build/obj_pocket}
   [ "$oki" = 1 ] && obj=${OBJ:-build/obj_pocket_oki}
   [ "$z80" = 1 ] && obj=${OBJ:-build/obj_pocket_z80}
+  [ "$pwr" = 1 ] && obj=${OBJ:-build/obj_pocket_pwr}
   [ "$video" = 1 ] && obj=${OBJ:-${obj}_video}
   mkdir -p "$obj"
   bridge_model "$obj"
@@ -103,6 +111,7 @@ else
   [ "$anz" = 1 ] && obj=${OBJ:-build/obj_anz}
   [ "$oki" = 1 ] && obj=${OBJ:-build/obj_donpachi}
   [ "$z80" = 1 ] && obj=${OBJ:-build/obj_z80}
+  [ "$pwr" = 1 ] && obj=${OBJ:-build/obj_pwr}
   mkdir -p "$obj"
   bridge_model "$obj"
   verilator "${common[@]}" \

@@ -6,7 +6,7 @@
 //
 // THE CLEAN POINT. When vblank rises, the 68000 is let run to the sprite
 // page's swap (the 013's register 0x08, written in the vblank handler; on
-// Air Gallet and Sailor Moon the vblank rise itself); if the draw
+// the Z80 boards the vblank rise itself); if the draw
 // before the swap had finished (swap_clean), no 68000 write landed in the
 // bank that draw read since it began (bank_dirty) and no coin or service
 // pulse runs, the 68000 is parked at its next instruction boundary, before
@@ -86,11 +86,19 @@
 // (110000, 410000, 510000, 908000) go through the bus at file words
 // 00d0-00d3, and its tile bank, the 2 ms IRQ and its count are board
 // words 7 and 8 (sm_*).
+//
+// THE OTHER Z80 BOARD (BITSTREAM 3: Power Instinct 2, Gogetsuji Legends).
+// As the Z80 board, with the sound's port at the same words (the YM2203 for
+// the YM2151) and the 2 ms IRQ in board words 7 and 8; its fourth layer's
+// three registers follow the seventeen (words 0091-0093), and its file is
+// 0x60000 long: the palette's slot is 32 KB (the RAM 20 KB of it), then
+//   48000 the fourth layer's window (32 KB; MAME's layer 2)
+//   50000 the second sprite RAM (a10000, 64 KB)
 
 `default_nettype none
 
 module cave68000_state #(
-    parameter [15:0] BITSTREAM   = 16'd0,     // 0 main, 1 DonPachi's, 2 the Z80's
+    parameter [15:0] BITSTREAM   = 16'd0,     // 0 main, 1 DonPachi's, 2 the Z80's, 3 Power Instinct 2's
     parameter [15:0] CORE_VER_HI = 16'h0101,
     parameter [15:0] CORE_VER_LO = 16'h0200
 )(
@@ -189,7 +197,7 @@ module cave68000_state #(
     input  wire         bus_dtack,
 
     // ---- Main's registers and control words, the 93C46's state
-    input  wire [271:0] regs_q,
+    input  wire [319:0] regs_q,         // (words 17-19 Power Instinct 2's)
     output wire         regs_we,
     output wire [4:0]   regs_a,
     output wire [15:0]  regs_d,
@@ -232,7 +240,9 @@ module cave68000_state #(
 );
 
     localparam int      SS_CLOCKS  = 13;
-    localparam [17:0]   LAST       = 18'h27FFF;      // the file's last word
+    localparam          Z80        = BITSTREAM >= 16'd2;     // a Z80 sound board
+    localparam          PWR        = BITSTREAM == 16'd3;
+    localparam [17:0]   LAST       = PWR ? 18'h2FFFF : 18'h27FFF;    // the file's last word
     localparam [31:0]   SS_START_PC = 32'd2;
     localparam [31:0]   SS_STOP_PC  = 32'd6;
     localparam [9:0]    SS_STOP_UA  = 10'h3A2;
@@ -262,9 +272,11 @@ module cave68000_state #(
     // ================================================================ the families
     // the 68000's word address of each region, and how many words of its
     // file slot it fills (the rest reads 0)
+    localparam [22:0] A_L3 = 23'h400000, A_XSPR = 23'h508000;     // 800000 a10000 (Power Instinct 2)
     logic [22:0] a_l0, a_l1, a_l2, a_spr, a_wram, a_pal;
     logic [15:0] n_l0, n_l1, n_l2, n_pal;
     wire         gsm = game == 4'd9 || game == 4'd10;    // Air Gallet, Sailor Moon
+    wire         gpw = PWR && (game == 4'd7 || game == 4'd8);    // Power Instinct 2, Gogetsuji Legends
     always_comb begin
         a_l0 = 23'h280000; a_l1 = 23'h300000; a_l2 = 23'h380000;     // 500000 600000 700000
         n_l0 = 16'h4000;   n_l1 = 16'h4000;   n_l2 = 16'h4000;
@@ -275,6 +287,12 @@ module cave68000_state #(
                 a_l0 = 23'h400000; a_l1 = 23'h440000; a_l2 = 23'h480000; // 800000 880000 900000
                 a_spr = 23'h280000;                                   // 500000
                 a_pal = 23'h200000;                                   // 400000
+            end
+            4'd7, 4'd8: begin                  // pwrinst2, plegends
+                a_l0 = 23'h440000; a_l1 = 23'h480000; a_l2 = 23'h4C0000; // 880000 900000 980000
+                n_l2 = 16'h2000;               // the 8x8 map alone
+                a_spr = 23'h500000; a_wram = 23'h200000;              // a00000 400000
+                a_pal = 23'h780000; n_pal = 16'h2800;                 // f00000, 20 KB
             end
             4'd0: begin                        // feversos
                 n_l2 = 16'h0;
@@ -302,18 +320,20 @@ module cave68000_state #(
     wire in_hdr  = ea < 18'h20;
     wire in_brd  = ea >= 18'h20  && ea < 18'h40;
     wire in_68k  = ea >= 18'h40  && ea < 18'h80;
-    wire in_regs = ea >= 18'h80  && ea < 18'h91;
+    wire in_regs = ea >= 18'h80  && ea < (PWR ? 18'h94 : 18'h91);
     wire in_ctl  = ea >= 18'hA0  && ea < 18'hCC;
     wire in_eec  = ea >= 18'h100 && ea < 18'h104;
     wire in_ees  = ea >= 18'h180 && ea < 18'h1C0;
-    wire in_snd  = ea >= 18'h200 && ea < (BITSTREAM == 16'd2 ? 18'h3000 : 18'h400);
+    wire in_snd  = ea >= 18'h200 && ea < (Z80 ? 18'h3000 : 18'h400);
     wire in_smw  = gsm && ea >= 18'hD0 && ea < 18'hD4;    // Sailor Moon's RAM words
     wire in_l0   = ea >= 18'h4000  && ea < 18'h8000;
     wire in_l1   = ea >= 18'h8000  && ea < 18'hC000;
     wire in_l2   = ea >= 18'hC000  && ea < 18'h10000;
     wire in_spr  = ea >= 18'h10000 && ea < 18'h18000;
     wire in_wram = ea >= 18'h18000 && ea < 18'h20000;
-    wire in_pal  = ea >= 18'h20000 && ea <= LAST;
+    wire in_pal  = ea >= 18'h20000 && ea < (PWR ? 18'h24000 : 18'h28000);
+    wire in_l3   = PWR && ea >= 18'h24000 && ea < 18'h28000;
+    wire in_xspr = PWR && ea >= 18'h28000 && ea <= LAST;
     wire [15:0] off  = {1'b0, ea[14:0]};               // within a 32K-word slot
     wire [15:0] offl = {2'b0, ea[13:0]};               // within a layer's 16K-word slot
     wire [17:0] o_brd = ea - 18'h20, o_68k = ea - 18'h40, o_regs = ea - 18'h80, o_ctl = ea - 18'hA0;
@@ -323,7 +343,7 @@ module cave68000_state #(
     // which Main keeps as one open-bus word (among its control words, saved
     // there); it reads 0, so it is left out here. A layer on the 8x8 map
     // alone (ddonpach's and donpachi's layer 2) is 16 KB of 8x8 VRAM.
-    wire scratch = !gsm && offl >= 16'h0C00 && offl < 16'h2000;
+    wire scratch = !gsm && !gpw && offl >= 16'h0C00 && offl < 16'h2000;
     logic        e_bus;
     logic [22:0] e_bus_a;
     always_comb begin
@@ -336,6 +356,8 @@ module cave68000_state #(
         else if (in_spr)                 begin e_bus = 1'b1; e_bus_a = a_spr  + 23'(off); end
         else if (in_wram)                begin e_bus = 1'b1; e_bus_a = a_wram + 23'(off); end
         else if (in_pal  && off < n_pal) begin e_bus = 1'b1; e_bus_a = a_pal  + 23'(off); end
+        else if (in_l3)                  begin e_bus = 1'b1; e_bus_a = A_L3   + 23'(offl); end
+        else if (in_xspr)                begin e_bus = 1'b1; e_bus_a = A_XSPR + 23'(off); end
         else if (in_smw) begin
             e_bus = 1'b1;
             case (ea[1:0])
@@ -426,7 +448,7 @@ module cave68000_state #(
     assign regs_a  = o_regs[4:0];
     assign regs_d  = e_wd;
     assign regs_we = wr_busy && in_regs && e_cnt == 5'd0;
-    assign sm_we   = {2{wr_busy && in_brd && e_cnt == 5'd0 && gsm}} &
+    assign sm_we   = {2{wr_busy && in_brd && e_cnt == 5'd0 && (gsm || gpw)}} &
                      {o_brd[4:0] == 5'd8, o_brd[4:0] == 5'd7};
 
     assign snd_a  = ea[13:0];                          // (main and DonPachi: ea - 0x200 in bits 8-0)
@@ -548,7 +570,7 @@ module cave68000_state #(
             5'd1:  hdr_word = 16'h3853;
             5'd2:  hdr_word = 16'h0001;                 // the format's version
             5'd3:  hdr_word = {12'd0, game};
-            5'd4:  hdr_word = 16'h0005;                 // its size, 0x50000
+            5'd4:  hdr_word = PWR ? 16'h0006 : 16'h0005; // its size, 0x50000 (0x60000)
             5'd5:  hdr_word = 16'h0000;
             5'd6:  hdr_word = rom_words[31:16];
             5'd7:  hdr_word = rom_words[15:0];
@@ -599,7 +621,7 @@ module cave68000_state #(
     assign ss_status  = err ? 2'd3 : st == E_RUN ? 2'd0 : (ready || st == E_WAITS || st == E_WAITN) ? 2'd2 : 2'd1;
     assign ss_loading = loaded || (st >= E_LSTOP && !feed_save);
     assign snd_own    = st == E_FROZEN || st == E_LOADING || (st >= E_WAITS && st != E_RUN);
-    assign ss_parkz   = BITSTREAM == 16'd2 && st == E_PARK && ok68 && !stopirq && !retry;
+    assign ss_parkz   = Z80 && st == E_PARK && ok68 && !stopirq && !retry;
 
     always_ff @(posedge clk) begin
         // pulses
@@ -635,8 +657,8 @@ module cave68000_state #(
                 5'd4: ss_do <= {7'd0, drawn_ox};
                 5'd5: ss_do <= {7'd0, drawn_oy};
                 5'd6: ss_do <= sv_hold;
-                5'd7: ss_do <= gsm ? {14'd0, sm_q[17:16]} : 16'h0000;
-                5'd8: ss_do <= gsm ? sm_q[15:0] : 16'h0000;
+                5'd7: ss_do <= gsm || gpw ? {14'd0, sm_q[17:16]} : 16'h0000;
+                5'd8: ss_do <= gsm || gpw ? sm_q[15:0] : 16'h0000;
                 default: ;
             endcase
             if (in_68k) begin
@@ -723,8 +745,8 @@ module cave68000_state #(
             end
 
         E_SEEK:
-            // (Air Gallet's and Sailor Moon's swap is the rise itself)
-            if (vbl_rise && swap && BITSTREAM == 16'd2) begin
+            // (the Z80 boards' swap is the rise itself)
+            if (vbl_rise && swap && Z80) begin
                 ss_park68 <= 1'b1; retry <= 1'b0; cnt <= '0; st <= E_QUAL;
             end else if (vbl_rise) st <= E_ARM;
 
@@ -882,7 +904,7 @@ module cave68000_state #(
             end
             if (cnt == 8'd5) begin
                 cnt <= '0;
-                st <= BITSTREAM == 16'd2 ? E_Z0 :               // the Z80 next
+                st <= Z80 ? E_Z0 :                // the Z80 next
                       feed_save ? E_FROZEN : E_D0;              // a save's 68000 is back
             end
         end

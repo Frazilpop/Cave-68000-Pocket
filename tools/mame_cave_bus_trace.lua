@@ -90,7 +90,9 @@ local start_pc = cpu.state["PC"].value
 print(fmt("bus trace: %s, script at machine time %.6f, PC %06x, %s",
           romname, mach.time:as_double(), start_pc, DATA_ONLY and "data only" or "all accesses"))
 
-local ranges = DATA_ONLY and { { 0x000000, 0x0003ff }, { 0x100000, 0xffffff } }
+-- (Power Instinct 2's and Gogetsuji Legends' program is 2 MB)
+local romend = (romname:match("^pwrinst2") or romname:match("^plegends")) and 0x200000 or 0x100000
+local ranges = DATA_ONLY and { { 0x000000, 0x0003ff }, { romend, 0xffffff } }
                           or { { 0x000000, 0xffffff } }
 _G.cave_taps = {}
 for i, r in ipairs(ranges) do

@@ -86,7 +86,7 @@ module cave68000_sim (
   input  wire        service, pause,
   input  wire [15:0] dsw,
   input  wire [11:0] snd_gain,           // the speaker's gain, 1024 = 1.0 (MAME's levels)
-  // the loader's stream (the Z80 build keeps its sound CPU's first 16 KB)
+  // the loader's stream (the Z80 build keeps its sound CPU's first 16 or 32 KB)
   input  wire        dl_wr,
   input  wire [24:0] dl_addr,
   input  wire [15:0] dl_data,
@@ -100,10 +100,10 @@ module cave68000_sim (
   output wire [31:0] snd_addr,
   input  wire [15:0] snd_dout,
   input  wire        snd_wait_n, snd_valid,
-  output wire [2:0]  tile_rd,
-  output wire [95:0] tile_addr,      // layer k at [32k +: 32]
-  input  wire [47:0] tile_dout,
-  input  wire [2:0]  tile_wait_n, tile_valid,
+  output wire [3:0]  tile_rd,
+  output wire [127:0] tile_addr,     // layer k at [32k +: 32]
+  input  wire [63:0] tile_dout,
+  input  wire [3:0]  tile_wait_n, tile_valid,
 
   // sprite tiles: byte address in the image, a burst of 64-bit words
   output wire        spr_rd,
@@ -176,8 +176,8 @@ module cave68000_sim (
   output wire        dbg_gpu_idle, dbg_fb_writes_idle, dbg_fb_clear_busy, dbg_swap_clean,
   output wire [1:0]  dbg_spr_bank, dbg_drawn_bank,
   output wire [2:0]  dbg_pulses,         // coin 1, coin 2, service stretchers running
-  output wire [2:0]  dbg_layer_req,      // the layers' requests into their caches
-  output wire [2:0]  dbg_tile_rd,        // and the caches' reads out to the memory
+  output wire [3:0]  dbg_layer_req,      // the layers' requests into their caches
+  output wire [3:0]  dbg_tile_rd,        // and the caches' reads out to the memory
   // the 68000's bus
   output wire        dbg_as, dbg_rw, dbg_uds, dbg_lds, dbg_dtack,
   output wire [2:0]  dbg_fc,
@@ -205,25 +205,27 @@ module cave68000_sim (
 );
 `ifdef CAVE_OKI
   wire [3:0] gameIndex = 4'd2;
+`elsif CAVE_PWR
+  wire [3:0] gameIndex = (game == 4'd8) ? 4'd8 : 4'd7;
 `elsif CAVE_Z80
   wire [3:0] gameIndex = (game == 4'd10) ? 4'd10 : 4'd9;
 `else
   wire [3:0] gameIndex = (game[2:0] == 3'd7) ? 4'd1 : {1'b0, game[2:0]};
 `endif
-  wire [31:0] off_snd, off_l0, off_l1, off_l2, off_spr;
+  wire [31:0] off_snd, off_l0, off_l1, off_l2, off_l3, off_spr;
   CaveGameConfig cfg (
     .game_index (gameIndex),
     .granularity (), .eeprom_offset (eeprom_offset), .sound_0_device (),
     .sound_0_rom_offset (off_snd), .sound_1_rom_offset (), .sound_2_rom_offset (),
     .layer_0_format (), .layer_0_rom_offset (off_l0), .layer_0_palette_bank (),
     .layer_1_format (), .layer_1_rom_offset (off_l1), .layer_1_palette_bank (),
-    .layer_2_format (), .layer_2_rom_offset (off_l2), .pwrinst2_layer_2_rom_offset (),
+    .layer_2_format (), .layer_2_rom_offset (off_l2), .pwrinst2_layer_2_rom_offset (off_l3),
     .layer_2_palette_bank (), .sprite_format (), .sprite_rom_offset (off_spr),
     .sprite_zoom ()
   );
 
   wire [24:0] prog_a, snd_a;
-  wire [74:0] tile_a;
+  wire [99:0] tile_a;
   wire [31:0] spr_a;
   wire        spr_rd_b, spr_done;
   wire [7:0]  spr_len_b;
@@ -232,7 +234,8 @@ module cave68000_sim (
 
   assign prog_addr = {7'd0, prog_a};
   assign snd_addr  = {7'd0, snd_a} + off_snd;
-  assign tile_addr = {{7'd0, tile_a[50 +: 25]} + off_l2,
+  assign tile_addr = {{7'd0, tile_a[75 +: 25]} + off_l3,
+                      {7'd0, tile_a[50 +: 25]} + off_l2,
                       {7'd0, tile_a[25 +: 25]} + off_l1,
                       {7'd0, tile_a[ 0 +: 25]} + off_l0};
   assign spr_addr  = spr_a + off_spr;
@@ -259,9 +262,10 @@ module cave68000_sim (
   // The 68000's own RAM, which the Z80 build puts off the chip: here a block
   // RAM, as it was inside Main (the Pocket's SRAM is cave68000_psim's).
   wire        xram_rd, xram_wr;
-  wire [15:0] xram_addr, xram_din, xram_dout;
+  wire [16:0] xram_addr;
+  wire [15:0] xram_din, xram_dout;
   wire [1:0]  xram_mask;
-  single_port_ram #(.ADDR_WIDTH (16), .DATA_WIDTH (16), .MASK_ENABLE ("TRUE")) xram (
+  single_port_ram #(.ADDR_WIDTH (17), .DATA_WIDTH (16), .MASK_ENABLE ("TRUE")) xram (
     .clk (clk_cpu), .rd (xram_rd), .wr (xram_wr), .addr (xram_addr),
     .mask (xram_mask), .din (xram_din), .dout (xram_dout)
   );
@@ -335,7 +339,7 @@ module cave68000_sim (
   assign dbg_spr_bank       = dut._main_io_gpuMem_sprite_regs_bank;
   assign dbg_drawn_bank     = dut.drawn_bank;
   assign dbg_pulses         = {dut.main.servicePulseActive, dut.main.coin2PulseActive, dut.main.coin1PulseActive};
-  assign dbg_layer_req      = {dut._xing_2_rd, dut._xing_1_rd, dut._xing_0_rd};
+  assign dbg_layer_req      = {dut._xing_3_rd, dut._xing_2_rd, dut._xing_1_rd, dut._xing_0_rd};
   assign dbg_tile_rd        = dut.tile_rd;
   assign dbg_sprite_swap = dut._main_io_spriteFrameBufferSwap;
   assign dbg_fb_read_page = dut.spriteFrameBuffer.pageFlipper.read_index;

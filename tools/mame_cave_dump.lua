@@ -30,7 +30,8 @@
 --   sprite_bitmap.bin    the 013's output composited into this picture:
 --                        320 x 240 u16 (rows to the screen's height; from
 --                        x = 1 on Air Gallet and Sailor Moon, whose screen
---                        is 321 wide and shows 1..320), 0 =
+--                        is 321 wide and shows 1..320, and from x = 0x70 on
+--                        Power Instinct 2 and Gogetsuji Legends), 0 =
 --                        transparent, else colour code << 8 | pen with the
 --                        priority in bits 14-15 ((attr & 0x30) << 10 |
 --                        (attr & 0x3f00) | pen)
@@ -102,6 +103,10 @@ local IRQ_US = { ddonpach = 90, ddonpachj = 90, feversos = 100, dfeveron = 100,
 local GAZELLE = {}
 for _, s in ipairs({ "agallet", "agalletu", "agalletj", "agalletk", "agallett", "agalleth", "agalleta", "agalletau", "agalletaj", "agalletak", "agalletat", "agalletah" }) do IRQ_US[s] = 100; GAZELLE[s] = true end
 for _, s in ipairs({ "sailormn", "sailormne", "sailormnu", "sailormnk", "sailormnt", "sailormnh", "sailormnnj", "sailormnne", "sailormnnu", "sailormnnk", "sailormnnt", "sailormnnh", "sailormnoj", "sailormnoe", "sailormnou", "sailormnok", "sailormnot", "sailormnoh" }) do IRQ_US[s] = 2000; GAZELLE[s] = true end
+-- Power Instinct 2 and Gogetsuji Legends (init_guwange, 2000): the screen is
+-- 512 wide and shows x = 0x70..0x1af
+local PWRINST = {}
+for _, s in ipairs({ "pwrinst2", "pwrinst2a", "pwrinst2j", "pwrinst2ja", "plegends", "plegendsj" }) do IRQ_US[s] = 2000; PWRINST[s] = true end
 assert(IRQ_US[romname], "mame_cave_dump.lua is for the Cave 68000 board's sets, not " .. romname)
 local FRAME_S = 0.017376
 
@@ -117,10 +122,11 @@ end
 local function need(tag, name) return assert(item(tag, name), "no save item " .. tag .. " " .. name) end
 
 -- The work RAM is an anonymous share: the maincpu item named by its range
--- (Air Gallet's and Sailor Moon's map has several; theirs is 100000).
+-- (Air Gallet's and Sailor Moon's map has several; theirs is 100000. So has
+-- Power Instinct 2's; its is 400000).
 local it_work
 for name, idx in pairs(cpu.items) do
-  if name == "0/100000-10ffff" then it_work = emu.item(idx); break end
+  if name == "0/100000-10ffff" or name == "0/400000-40ffff" then it_work = emu.item(idx); break end
   if not it_work and name:match("^0/%x+%-%x+$") then it_work = emu.item(idx) end
 end
 assert(it_work, "no work RAM item")
@@ -144,7 +150,7 @@ for n = 0, 3 do
 end
 local BM_W = it_bitmap.count // 512           -- 512 rows (512 x 512, any row padding)
 assert(BM_W >= 512, "unexpected sprite bitmap size " .. it_bitmap.count)
-local X0 = GAZELLE[romname] and 1 or 0        -- the first column on screen
+local X0 = GAZELLE[romname] and 1 or PWRINST[romname] and 0x70 or 0   -- the first column on screen
 
 -- Layer 2's tile bank (sailormn_eeprom_w: bit 0 of the byte at 700000)
 local tile_bank = 0

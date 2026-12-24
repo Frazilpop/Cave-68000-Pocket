@@ -95,14 +95,6 @@ module SpriteProcessor(
   wire        blitterPixelDataReady;
   wire        blitterPixelDataValid;
   wire        blitterBusy;
-  wire        pwrinst2TileRomReqReady;
-  wire        pwrinst2TileRomRd;
-  wire [31:0] pwrinst2TileRomAddr;
-  wire [7:0]  pwrinst2TileRomBurstLength;
-  wire        pwrinst2TileRomValid;
-  wire [63:0] pwrinst2TileRomDout;
-  wire        pwrinst2TileRomBurstDone;
-  wire        pwrinst2DecryptorIdle;
   wire        decoderIdle;
   wire [7:0]  blitterPixelData0;
   wire [7:0]  blitterPixelData1;
@@ -127,10 +119,10 @@ module SpriteProcessor(
   wire [3:0] tileRomAddrShift = is8bpp ? 4'h8 : 4'h7;
   wire [17:0] tileRomTileIndex = spriteReg_code + {2'b00, tileCounter};
   wire [32:0] tileRomAddr = {15'h0000, tileRomTileIndex} << tileRomAddrShift;
-  wire        tileRomReqReady = io_ctrl_pwrinst2 ? pwrinst2TileRomReqReady : io_ctrl_tileRom_wait_n;
-  wire        tileRomBurstDone = io_ctrl_pwrinst2 ? pwrinst2TileRomBurstDone : io_ctrl_tileRom_burstDone;
-  wire        fifoEnqValid = io_ctrl_pwrinst2 ? pwrinst2TileRomValid : io_ctrl_tileRom_valid;
-  wire [63:0] fifoEnqBits = io_ctrl_pwrinst2 ? pwrinst2TileRomDout : io_ctrl_tileRom_dout;
+  wire        tileRomReqReady = io_ctrl_tileRom_wait_n;
+  wire        tileRomBurstDone = io_ctrl_tileRom_burstDone;
+  wire        fifoEnqValid = io_ctrl_tileRom_valid;
+  wire [63:0] fifoEnqBits = io_ctrl_tileRom_dout;
 
   wire tileCounterWrap = (tileCounter == (numTilesReg - 16'h0001)) | (numTilesReg == 16'h0000);
   wire tileRomRead = (stateReg == STATE_PENDING) & ~readPendingReg & (fifoCount < 7'h21);
@@ -187,16 +179,19 @@ module SpriteProcessor(
   wire [17:0] spriteStartY = 18'(spriteReg_pos_y + spriteOffsetY);
   wire [17:0] blitterPosX = io_ctrl_pwrinst2 ? spriteReg_pos_x : {spriteStartX[17:8], 8'h00};
   wire [17:0] blitterPosY = io_ctrl_pwrinst2 ? spriteReg_pos_y : {spriteStartY[17:8], 8'h00};
+  // MAME counts a sprite against the frame's clocks if any of it is on the
+  // 013's own screen, 512 wide, of which columns 0x70 to 0x1af are shown:
+  // its x is the list's, before the 0x70 is taken off
+  wire        [9:0]  pwrinst2SpriteRawX = spriteReg_pos_x[17:8] + 10'h070;
   wire signed [12:0] pwrinst2SpriteBudgetX =
-    {{3{spriteReg_pos_x[17]}}, spriteReg_pos_x[17:8]};
+    {{3{pwrinst2SpriteRawX[9]}}, pwrinst2SpriteRawX};
   wire signed [12:0] pwrinst2SpriteBudgetY =
     {{3{spriteReg_pos_y[17]}}, spriteReg_pos_y[17:8]};
   wire signed [12:0] pwrinst2SpriteBudgetWidth =
     $signed({1'b0, spriteReg_cols, 4'h0});
   wire signed [12:0] pwrinst2SpriteBudgetHeight =
     $signed({1'b0, spriteReg_rows, 4'h0});
-  wire signed [12:0] pwrinst2SpriteBudgetMaxX =
-    $signed({4'h0, io_video_regs_size_x});
+  wire signed [12:0] pwrinst2SpriteBudgetMaxX = 13'sd512;
   wire signed [12:0] pwrinst2SpriteBudgetMaxY =
     $signed({4'h0, io_video_regs_size_y});
   wire        pwrinst2SpriteVisibleForBudget =
@@ -432,26 +427,6 @@ module SpriteProcessor(
     .io_flush     (fifoFlush)
   );
 
-  PwrInst2SpriteRomDecryptor pwrinst2SpriteRomDecryptor (
-    .clock              (clock),
-    .reset              (reset | ~io_ctrl_pwrinst2),
-    .io_req_valid       (tileRomRead & io_ctrl_pwrinst2),
-    .io_req_ready       (pwrinst2TileRomReqReady),
-    .io_req_addr        (tileRomAddr[31:0]),
-    .io_req_burstLength ({2'b00, tileRomBurstLength}),
-    .io_req_burstDone   (pwrinst2TileRomBurstDone),
-    .io_rom_rd          (pwrinst2TileRomRd),
-    .io_rom_addr        (pwrinst2TileRomAddr),
-    .io_rom_burstLength (pwrinst2TileRomBurstLength),
-    .io_rom_dout        (io_ctrl_tileRom_dout),
-    .io_rom_wait_n      (io_ctrl_tileRom_wait_n),
-    .io_rom_valid       (io_ctrl_tileRom_valid),
-    .io_rom_burstDone   (io_ctrl_tileRom_burstDone),
-    .io_out_valid       (pwrinst2TileRomValid),
-    .io_out_dout        (pwrinst2TileRomDout),
-    .io_idle            (pwrinst2DecryptorIdle)
-  );
-
   SpriteBlitter blitter (
     .clock                           (clock),
     .reset                           (reset),
@@ -529,18 +504,16 @@ module SpriteProcessor(
 
   assign io_ctrl_vram_rd = stateReg == STATE_LOAD;
   assign io_ctrl_vram_addr = {io_ctrl_regs_bank, spriteCounter};
-  assign io_ctrl_tileRom_rd = io_ctrl_pwrinst2 ? pwrinst2TileRomRd : tileRomRead;
-  assign io_ctrl_tileRom_addr = io_ctrl_pwrinst2 ? pwrinst2TileRomAddr : tileRomAddr[31:0];
-  assign io_ctrl_tileRom_burstLength =
-    io_ctrl_pwrinst2 ? pwrinst2TileRomBurstLength : {2'b00, tileRomBurstLength};
+  assign io_ctrl_tileRom_rd = tileRomRead;
+  assign io_ctrl_tileRom_addr = tileRomAddr[31:0];
+  assign io_ctrl_tileRom_burstLength = {2'b00, tileRomBurstLength};
   assign io_ctrl_frameReady = frameReadyReg;
   assign io_ss_idle =
     (stateReg == STATE_IDLE) &
     ~readPendingReg &
     (fifoCount == 7'd0) &
     ~blitterBusy &
-    decoderIdle &
-    pwrinst2DecryptorIdle;
+    decoderIdle;
 `ifdef CAVE_ENABLE_DEBUG_OVERLAY
   assign io_debug = {
     debugAbcSlot162CodeLatched,
@@ -555,156 +528,4 @@ module SpriteProcessor(
 `else
   assign io_debug = 64'd0;
 `endif
-endmodule
-
-module PwrInst2SpriteRomDecryptor(
-  input          clock,
-  input          reset,
-  input          io_req_valid,
-  output         io_req_ready,
-  input  [31:0]  io_req_addr,
-  input  [7:0]   io_req_burstLength,
-  output         io_req_burstDone,
-  output         io_rom_rd,
-  output [31:0]  io_rom_addr,
-  output [7:0]   io_rom_burstLength,
-  input  [63:0]  io_rom_dout,
-  input          io_rom_wait_n,
-  input          io_rom_valid,
-  input          io_rom_burstDone,
-  output         io_out_valid,
-  output [63:0]  io_out_dout,
-  output         io_idle
-);
-  reg        busyReg;
-  reg        rawReadPendingReg;
-  reg [31:0] baseAddrReg;
-  reg [7:0]  rowsTotalReg;
-  reg [7:0]  rowReg;
-  reg [1:0]  pieceReg;
-  reg [63:0] rowDataReg;
-  reg        outValidReg;
-  reg [63:0] outDoutReg;
-  reg        reqBurstDoneReg;
-
-  function automatic [23:0] pwrinst2_raw_addr_24;
-    input [23:0] addr;
-    reg [23:0] j_after_xor;
-    reg [23:0] j;
-    begin
-      j_after_xor = addr ^ 24'h000007;
-      j = (((j_after_xor[2:1] == 2'b00) | (j_after_xor[2:1] == 2'b11)))
-            ? (j_after_xor ^ 24'h000006)
-            : j_after_xor;
-      pwrinst2_raw_addr_24 = {
-        j[23:7],
-        j[4],
-        j[2],
-        j[5],
-        j[1],
-        j[6],
-        j[3],
-        j[0]
-      };
-    end
-  endfunction
-
-  function automatic [31:0] pwrinst2_raw_addr;
-    input [31:0] addr;
-    begin
-      pwrinst2_raw_addr = {addr[31:24], pwrinst2_raw_addr_24(addr[23:0])};
-    end
-  endfunction
-
-  function automatic [7:0] select_byte;
-    input [63:0] data;
-    input [2:0] index;
-    begin
-      case (index)
-        3'd0: select_byte = data[7:0];
-        3'd1: select_byte = data[15:8];
-        3'd2: select_byte = data[23:16];
-        3'd3: select_byte = data[31:24];
-        3'd4: select_byte = data[39:32];
-        3'd5: select_byte = data[47:40];
-        3'd6: select_byte = data[55:48];
-        default: select_byte = data[63:56];
-      endcase
-    end
-  endfunction
-
-  wire        start = io_req_valid & io_req_ready;
-  wire [31:0] decryptedPairAddr = baseAddrReg + {21'd0, rowReg, pieceReg, 1'b0};
-  wire [31:0] rawAddr0 = pwrinst2_raw_addr(decryptedPairAddr);
-  wire [31:0] rawAddr1 = pwrinst2_raw_addr(decryptedPairAddr + 32'h00000001);
-  wire [31:0] rawWordAddr = {rawAddr0[31:3], 3'b000};
-  wire        issueRawRead = busyReg & ~rawReadPendingReg & ~outValidReg;
-  wire        acceptRawRead = issueRawRead & io_rom_wait_n;
-  wire        rawDataValid = rawReadPendingReg & io_rom_valid;
-  wire [7:0]  byte0 = select_byte(io_rom_dout, rawAddr0[2:0]);
-  wire [7:0]  byte1 = select_byte(io_rom_dout, rawAddr1[2:0]);
-  wire [63:0] rowDataWithPiece =
-    pieceReg == 2'd0 ? {rowDataReg[63:16], byte0, byte1} :
-    pieceReg == 2'd1 ? {rowDataReg[63:32], byte0, byte1, rowDataReg[15:0]} :
-    pieceReg == 2'd2 ? {rowDataReg[63:48], byte0, byte1, rowDataReg[31:0]} :
-                       {byte0, byte1, rowDataReg[47:0]};
-  wire        rowDone = rawDataValid & (pieceReg == 2'd3);
-  wire        finalRow = rowReg == (rowsTotalReg - 8'd1);
-
-  always @(posedge clock) begin
-    if (reset) begin
-      busyReg <= 1'b0;
-      rawReadPendingReg <= 1'b0;
-      baseAddrReg <= 32'h00000000;
-      rowsTotalReg <= 8'h00;
-      rowReg <= 8'h00;
-      pieceReg <= 2'd0;
-      rowDataReg <= 64'h0000000000000000;
-      outValidReg <= 1'b0;
-      outDoutReg <= 64'h0000000000000000;
-      reqBurstDoneReg <= 1'b0;
-    end
-    else begin
-      outValidReg <= 1'b0;
-      reqBurstDoneReg <= 1'b0;
-      rawReadPendingReg <= ~io_rom_burstDone & (acceptRawRead | rawReadPendingReg);
-
-      if (start) begin
-        busyReg <= 1'b1;
-        baseAddrReg <= io_req_addr;
-        rowsTotalReg <= io_req_burstLength;
-        rowReg <= 8'h00;
-        pieceReg <= 2'd0;
-        rowDataReg <= 64'h0000000000000000;
-      end
-      else if (rawDataValid) begin
-        if (rowDone) begin
-          outValidReg <= 1'b1;
-          outDoutReg <= rowDataWithPiece;
-          rowDataReg <= 64'h0000000000000000;
-          pieceReg <= 2'd0;
-          if (finalRow) begin
-            busyReg <= 1'b0;
-            reqBurstDoneReg <= 1'b1;
-          end
-          else begin
-            rowReg <= rowReg + 8'd1;
-          end
-        end
-        else begin
-          rowDataReg <= rowDataWithPiece;
-          pieceReg <= pieceReg + 2'd1;
-        end
-      end
-    end
-  end
-
-  assign io_req_ready = ~busyReg;
-  assign io_req_burstDone = reqBurstDoneReg;
-  assign io_rom_rd = issueRawRead;
-  assign io_rom_addr = rawWordAddr;
-  assign io_rom_burstLength = 8'd1;
-  assign io_out_valid = outValidReg;
-  assign io_out_dout = outDoutReg;
-  assign io_idle = ~busyReg & ~rawReadPendingReg & ~outValidReg;
 endmodule

@@ -5,7 +5,7 @@
 // simulation harness (sim/ddonpach/) both host this module. It is what
 // upstream's Cave.sv wired for MiSTer, with the MiSTer side taken away: the
 // DDR and SDRAM memory system, the rotation frame buffer, the savestates,
-// the high-score manager, the DonPachi and Power Instinct 2 sound hardware.
+// the high-score manager, its own sound hardware for the OKI and Z80 boards.
 // Every memory the board reads or draws into is a port here, in upstream's
 // own protocols for now (the ROM caches' SDRAM side, the sprite processor's
 // burst reads, the sprite frame buffer's DDR-style queue); the platform
@@ -15,7 +15,8 @@
 // What is on the board (cave.cpp, the YMZ280B machines):
 //
 //   68000 @ 16 MHz        fx68k on clk_cpu with 16 MHz phase enables (Main)
-//   038 tilemaps x 3      CaveLayerProcessor, on clk_vid
+//   038 tilemaps x 3      CaveLayerProcessor, on clk_vid; four of them on the
+//                         Power Instinct 2 build
 //   013 sprites           SpriteProcessor / Blitter / Decoder on clk, into
 //                         the frame buffer the platform keeps
 //   YMZ280B               Sound, on clk_cpu; built with CAVE_OKI defined,
@@ -23,11 +24,15 @@
 //                         (SoundOki), the board then playing DonPachi alone;
 //                         built with CAVE_Z80, Air Gallet's and Sailor Moon's
 //                         Z80 sound board (SoundZ80: a Z80, a YM2151 and two
-//                         OKI M6295s), the board playing those two alone
+//                         OKI M6295s), the board playing those two alone;
+//                         with CAVE_PWR beside CAVE_Z80, Power Instinct 2's
+//                         and Gogetsuji Legends' (SoundZ80's PWR: a YM2203
+//                         and an NMK112 in it), likewise
 //   93C46                 EEPROM, inside Main; its 64 x 16 store is a port
 //   palette, VRAMs, sprite RAM, work RAM   on chip, inside Main; on the
-//                         Z80 build the work RAM and Sailor Moon's layer
-//                         scratchpads are a port (xram), for want of room
+//                         Z80 builds the work RAM, the layers' scratchpads
+//                         and Power Instinct 2's second sprite RAM are a
+//                         port (xram), for want of room
 //
 // Three clocks, as upstream: clk (96 MHz) for the memories, the sprite
 // processor and the frame buffer; clk_cpu (32 MHz) for the 68000 side and
@@ -47,26 +52,27 @@ module cave68000 (
   input  wire        rom_loaded,     // the memories hold the image; releases the 68000
 
   // The loader's stream, on clk: the image's 16-bit words as they go to the
-  // SDRAM (the even byte in [7:0]); the Z80 build keeps the sound CPU's
-  // first 16 KB from it
+  // SDRAM (the even byte in [7:0]); the Z80 builds keep the sound CPU's
+  // first 16 KB from it (Power Instinct 2's 32 KB)
   input  wire        dl_wr,
   input  wire [24:0] dl_addr,        // word address in the image
   input  wire [15:0] dl_data,
 
   // The 68000's own RAM off the chip, on clk_cpu (CAVE_Z80; tied off
-  // otherwise): the work RAM at words 0000-7fff, Sailor Moon's layer
-  // scratchpads at 8000 + 2000 * layer. The address follows the 68000's
+  // otherwise): the work RAM at words 0000-7fff, the layers' scratchpads
+  // at 8000 + 2000 * layer, Power Instinct 2's second sprite RAM at
+  // 10000-17fff. The address follows the 68000's
   // on every clock; a write is the strobe's clock (xram_wr with its data and
   // byte mask), and xram_dout is taken on the third clock after the read
   // strobe (xram_rd), as a block RAM's q would be (Main says more).
   output wire        xram_rd,
   output wire        xram_wr,
-  output wire [15:0] xram_addr,
+  output wire [16:0] xram_addr,
   output wire [1:0]  xram_mask,
   output wire [15:0] xram_din,
   input  wire [15:0] xram_dout,
 
-  input  wire [3:0]  game,           // CaveGameConfig's index: 0 feversos, 1 ddonpach, 3 esprade, 4 uopoko, 5 guwange, 6 gaia (2 donpachi, 9 agallet, 10 sailormn on their own bitstreams)
+  input  wire [3:0]  game,           // CaveGameConfig's index: 0 feversos, 1 ddonpach, 3 esprade, 4 uopoko, 5 guwange, 6 gaia (2 donpachi, 7 pwrinst2, 8 plegends, 9 agallet, 10 sailormn on their own bitstreams)
 
   // Inputs
   input  wire [7:0]  p1, p2,         // {b4,b3,b2,b1,right,left,down,up} active high
@@ -89,12 +95,13 @@ module cave68000 (
   input  wire        snd_wait_n,
   input  wire        snd_valid,
 
-  // The three layers' tile ROM, after their caches
-  output wire [2:0]  tile_rd,
-  output wire [74:0] tile_addr,      // layer k at [25k +: 25]
-  input  wire [47:0] tile_dout,      // layer k at [16k +: 16]
-  input  wire [2:0]  tile_wait_n,
-  input  wire [2:0]  tile_valid,
+  // The layers' tile ROM, after their caches; the fourth is Power Instinct
+  // 2's (MAME's layer 2), quiet on the other builds
+  output wire [3:0]  tile_rd,
+  output wire [99:0] tile_addr,      // layer k at [25k +: 25]
+  input  wire [63:0] tile_dout,      // layer k at [16k +: 16]
+  input  wire [3:0]  tile_wait_n,
+  input  wire [3:0]  tile_valid,
 
   // Sprite tile ROM: one burst of 16 or 32 64-bit words per tile
   output wire        spr_rd,
@@ -175,10 +182,13 @@ module cave68000 (
   // Power Instinct 2 paths (indices 7 and 8) can never be selected and
   // synthesis sweeps them, and the top bit is not looked at, so neither can
   // Air Gallet's and Sailor Moon's (9 and 10); nor DonPachi's (2), which has
-  // a bitstream of its own. The OKI build plays DonPachi alone and the Z80
-  // build those two alone, and each sweeps the others.
+  // a bitstream of its own. The OKI build plays DonPachi alone, the Z80 build
+  // Air Gallet and Sailor Moon alone and the Power Instinct 2 build its two
+  // alone, and each sweeps the others.
 `ifdef CAVE_OKI
   wire [3:0] gameIndex = 4'd2;
+`elsif CAVE_PWR
+  wire [3:0] gameIndex = (game == 4'd8) ? 4'd8 : 4'd7;
 `elsif CAVE_Z80
   wire [3:0] gameIndex = (game == 4'd10) ? 4'd10 : 4'd9;
 `else
@@ -191,7 +201,7 @@ module cave68000 (
   wire [1:0]  layer_0_format, layer_1_format, layer_2_format, sprite_format;
   wire [1:0]  gameConfig_layer_0_paletteBank, gameConfig_layer_1_paletteBank, gameConfig_layer_2_paletteBank;
   wire        gameConfig_sprite_zoom;
-  wire        gameIsPwrInst2, gameIsPlegends, rotateClockwise;
+  wire        gameIsPwrInst2, rotateClockwise;
   wire [31:0] gameConfig_sound_0_rom_offset;
 
   CaveGameConfig gameConfig (
@@ -228,7 +238,7 @@ module cave68000 (
     .game_is_guwange             (),
     .game_is_gaia                (),
     .game_is_pwrinst2            (gameIsPwrInst2),
-    .game_is_plegends            (gameIsPlegends),
+    .game_is_plegends            (),
     .board_uses_z80_sound        (),
     .board_is_vertical_clockwise (rotateClockwise),
     .sound_is_ymz280b            (),
@@ -345,7 +355,7 @@ module cave68000 (
 
   wire         _gpu_io_layerCtrl_0_tileRom_rd, _gpu_io_layerCtrl_1_tileRom_rd, _gpu_io_layerCtrl_2_tileRom_rd, _gpu_io_pwrinst2Layer2_tileRom_rd;
   wire [31:0]  _gpu_io_layerCtrl_0_tileRom_addr, _gpu_io_layerCtrl_1_tileRom_addr, _gpu_io_layerCtrl_2_tileRom_addr, _gpu_io_pwrinst2Layer2_tileRom_addr;
-  wire [63:0]  _gpu_io_layerCtrl_0_tileRom_dout, _gpu_io_layerCtrl_1_tileRom_dout, _gpu_io_layerCtrl_2_tileRom_dout;
+  wire [63:0]  _gpu_io_layerCtrl_0_tileRom_dout, _gpu_io_layerCtrl_1_tileRom_dout, _gpu_io_layerCtrl_2_tileRom_dout, _gpu_io_pwrinst2Layer2_tileRom_dout;
   wire [8:0]   _gpu_io_spriteLineBuffer_addr;
   wire [15:0]  _gpu_io_spriteLineBuffer_dout;
   wire         _gpu_io_spriteFrameBuffer_wr;
@@ -359,8 +369,8 @@ module cave68000 (
   wire         _videoSys_io_video_hBlank, _videoSys_io_video_vBlank;
   wire [8:0]   _videoSys_io_video_regs_size_x, _videoSys_io_video_regs_size_y;
 
-  // the three layers' tile ROM reads, clk_vid -> clk, into their caches
-  wire         _xing_0_rd, _xing_1_rd, _xing_2_rd;
+  // the layers' tile ROM reads, clk_vid -> clk, into their caches
+  wire         _xing_0_rd, _xing_1_rd, _xing_2_rd, _xing_3_rd;
   wire [31:0]  _xing_0_addr, _xing_1_addr, _xing_2_addr;
   wire [63:0]  _xing_0_dout, _xing_1_dout, _xing_2_dout;
   wire         _xing_0_wait_n, _xing_1_wait_n, _xing_2_wait_n;
@@ -409,7 +419,7 @@ module cave68000 (
   wire        ss68_dtack, ss68_cpu_rw, ss68_prog_busy, ss68_pulses;
   wire [2:0]  ss68_ipl;
   wire        ss68_vbl_rise, ss68_vbl_fall;
-  wire [271:0] ssx_regs_q;
+  wire [319:0] ssx_regs_q;
   wire        ssx_regs_we;
   wire [4:0]  ssx_regs_a;
   wire [15:0] ssx_regs_d;
@@ -711,20 +721,30 @@ module cave68000 (
   wire [13:0] ssSndAddr;
   wire [15:0] ssSndD, ssSndQ;
 `ifdef CAVE_Z80
-  // The Z80 sound board. Its ROM's first 16 KB are kept on chip, taken from
-  // the loader's stream at the region's words (sound_0_rom_offset, the Z80's
-  // 512 KB; the OKIs' regions follow it, so one port base serves all three).
+  // The Z80 sound board. Its ROM's first 16 KB (Power Instinct 2's 32 KB)
+  // are kept on chip, taken from the loader's stream at the region's words
+  // (sound_0_rom_offset, the Z80's 512 KB or 128 KB; the OKIs' regions follow
+  // it, so one port base serves all three).
   wire [24:0] sndLoadBase = gameConfig_sound_0_rom_offset[25:1];
   wire [24:0] sndLoadWord = dl_addr - sndLoadBase;
-  wire        sndLoadWr   = dl_wr && dl_addr >= sndLoadBase && sndLoadWord < 25'd8192;
+`ifdef CAVE_PWR
+  localparam int unsigned SND_LOAD_LOG2 = 14;
+`else
+  localparam int unsigned SND_LOAD_LOG2 = 13;
+`endif
+  wire        sndLoadWr   = dl_wr && dl_addr >= sndLoadBase && sndLoadWord < (25'd1 << SND_LOAD_LOG2);
+`ifdef CAVE_PWR
+  SoundZ80 #(.PWR (1)) sound (
+`else
   SoundZ80 sound (
+`endif
     .clock          (clk_cpu),
     .reset          (boardReset),
     .io_pause       (pause | ss_freeze),
     .io_flush       (ss_flush_cpu),
     .io_load_clock  (clk),
     .io_load_wr     (sndLoadWr),
-    .io_load_addr   (sndLoadWord[12:0]),
+    .io_load_addr   (sndLoadWord[SND_LOAD_LOG2-1:0]),
     .io_load_data   (dl_data),
     .io_cmd_wr      (_main_io_soundCtrl_req),
     .io_cmd_data    (_main_io_soundCtrl_data),
@@ -1008,7 +1028,7 @@ module cave68000 (
     .io_layerCtrl_2_tileRom_rd           (_gpu_io_layerCtrl_2_tileRom_rd),
     .io_layerCtrl_2_tileRom_addr         (_gpu_io_layerCtrl_2_tileRom_addr),
     .io_layerCtrl_2_tileRom_dout         (_gpu_io_layerCtrl_2_tileRom_dout),
-    .io_pwrinst2Layer2_enable            (1'b0),
+    .io_pwrinst2Layer2_enable            (gameIsPwrInst2),
     .io_gameConfig_sailormn              (gameIsSailormn),
     .io_layer2TileBank                   (_main_io_layer2TileBank),
     .io_pwrinst2Layer2_regs_tileSize     (_main_io_gpuMem_pwrinst2_layer_2_regs_tileSize),
@@ -1027,11 +1047,10 @@ module cave68000 (
     .io_pwrinst2Layer2_lineRam_dout      (_main_io_gpuMem_pwrinst2_layer_2_lineRam_dout),
     .io_pwrinst2Layer2_tileRom_rd        (_gpu_io_pwrinst2Layer2_tileRom_rd),
     .io_pwrinst2Layer2_tileRom_addr      (_gpu_io_pwrinst2Layer2_tileRom_addr),
-    .io_pwrinst2Layer2_tileRom_dout      (64'd0),
+    .io_pwrinst2Layer2_tileRom_dout      (_gpu_io_pwrinst2Layer2_tileRom_dout),
     .io_spriteCtrl_enable                (1'b1),
     .io_spriteCtrl_format                (sprite_format),
     .io_spriteCtrl_pwrinst2              (gameIsPwrInst2),
-    .io_gameConfig_plegends              (gameIsPlegends),
     .io_spriteCtrl_start                 (sprDrawStart),
     .io_spriteCtrl_zoom                  (gameConfig_sprite_zoom),
     .io_spriteCtrl_regs_offset_x         (sprRegs_offset_x),
@@ -1159,6 +1178,43 @@ module cave68000 (
     .io_out_wait_n (tile_wait_n[2]), .io_out_valid (tile_valid[2])
   );
 
+`ifdef CAVE_PWR
+  // the fourth layer's
+  wire [31:0]  _xing_3_addr;
+  wire [63:0]  _xing_3_dout;
+  wire         _xing_3_wait_n, _xing_3_valid;
+  CaveTileRomClockCrossing gpu_io_pwrinst2Layer2_tileRom_crossing (
+    .clock          (clk),
+    .reset          (rst),
+    .io_targetClock (clk_vid),
+    .io_block_new_requests (1'b0),
+    .io_in_rd       (_gpu_io_pwrinst2Layer2_tileRom_rd),
+    .io_in_addr     (_gpu_io_pwrinst2Layer2_tileRom_addr),
+    .io_in_dout     (_gpu_io_pwrinst2Layer2_tileRom_dout),
+    .io_out_rd      (_xing_3_rd),
+    .io_out_addr    (_xing_3_addr),
+    .io_out_dout    (_xing_3_dout),
+    .io_out_wait_n  (_xing_3_wait_n),
+    .io_out_valid   (_xing_3_valid),
+    .io_idle        ()
+  );
+  CaveReadCache #(
+    .IN_ADDR_WIDTH (32), .IN_DATA_WIDTH (64), .OUT_ADDR_WIDTH (25), .INDEX_WIDTH (3), .TAG_WIDTH (27),
+    .RAMSTYLE ("MLAB")
+  ) layerRomCache_3 (
+    .clock (clk), .reset (rst), .io_enable (rom_loaded), .io_flush (ss_flush),
+    .io_in_rd (_xing_3_rd), .io_in_addr (_xing_3_addr), .io_in_dout (_xing_3_dout),
+    .io_in_wait_n (_xing_3_wait_n), .io_in_valid (_xing_3_valid),
+    .io_out_rd (tile_rd[3]), .io_out_addr (tile_addr[75 +: 25]), .io_out_dout (tile_dout[48 +: 16]),
+    .io_out_wait_n (tile_wait_n[3]), .io_out_valid (tile_valid[3])
+  );
+`else
+  assign _xing_3_rd = 1'b0;
+  assign _gpu_io_pwrinst2Layer2_tileRom_dout = 64'd0;
+  assign tile_rd[3] = 1'b0;
+  assign tile_addr[75 +: 25] = 25'd0;
+`endif
+
   // --------------------------------------------------- sprite frame buffer
   SpriteFrameBuffer spriteFrameBuffer (
     .clock                 (clk),
@@ -1229,6 +1285,8 @@ module cave68000 (
   // ------------------------------------------------------- the engine
 `ifdef CAVE_OKI
   localparam [15:0] SS_BITSTREAM = 16'd1;
+`elsif CAVE_PWR
+  localparam [15:0] SS_BITSTREAM = 16'd3;
 `elsif CAVE_Z80
   localparam [15:0] SS_BITSTREAM = 16'd2;
 `else

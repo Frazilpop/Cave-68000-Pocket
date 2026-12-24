@@ -22,7 +22,8 @@ The scratch RAM is not shown, so it is not loaded.
 
 --mame-budget clears the entries MAME's 013 never reached: sprite013 charges
 32 clocks an entry plus the source pixels (every sized entry on the zoom
-format, on-screen ones only on ddonpach's and donpachi's) against 448 x 272
+format, on-screen ones only on ddonpach's, donpachi's and
+pwrinst2's) against 448 x 272
 x 2 and stops
 drawing when they run out (as tools/mame_cave_sprite_load.lua models it).
 The board has no such budget; with the list cut where MAME's ran out, a
@@ -57,6 +58,11 @@ MAPS = {
                     tilebank=0x700000),
 }
 MAPS["sailormn"] = MAPS["agallet"]
+# pwrinst2_map; the layers' register 2 is written as the game writes it, its
+# priority one bit of four (pwrinst2_vctrl_w)
+MAPS["pwrinst2"] = dict(layers=[0x880000, 0x900000, 0x800000, 0x980000],
+                        lregs=[0xB80000, 0xC00000, 0xB00000, 0xC80000],
+                        vregs=0xA80000, sprites=0xA00000, palette=0xF00000, onehot=True)
 PARENT = {"ddonpachj": "ddonpach", "espradej": "esprade", "espradejo": "esprade",
           "guwanges": "guwange", "uopokoj": "uopoko", "dfeveron": "feversos",
           "theroes": "gaia", "theroesa": "gaia",
@@ -64,6 +70,8 @@ PARENT = {"ddonpachj": "ddonpach", "espradej": "esprade", "espradejo": "esprade"
           "donpachihk": "donpachi"}
 PARENT.update({s: "agallet" for s in (('agalletu', 'agalletj', 'agalletk', 'agallett', 'agalleth', 'agalleta', 'agalletau', 'agalletaj', 'agalletak', 'agalletat', 'agalletah'))})
 PARENT.update({s: "sailormn" for s in (('sailormne', 'sailormnu', 'sailormnk', 'sailormnt', 'sailormnh', 'sailormnnj', 'sailormnne', 'sailormnnu', 'sailormnnk', 'sailormnnt', 'sailormnnh', 'sailormnoj', 'sailormnoe', 'sailormnou', 'sailormnok', 'sailormnot', 'sailormnoh'))})
+
+PARENT.update({s: "pwrinst2" for s in ("pwrinst2a", "pwrinst2j", "pwrinst2ja", "plegends", "plegendsj")})
 
 ENTRY, LOADED_PC, TABLE, DATA = 0x000400, 0x000500, 0x001000, 0x002000
 PROG_SIZE = 0x100000                # the program region (donpachi: 0x80000, MAPS' prog)
@@ -175,14 +183,17 @@ def main():
             copies.append((base + 0x4000, words_le(p("vram8"))))
         else:                                   # vram_8x8_map: the 8 x 8 map alone
             copies.append((base, words_le(p("vram8"))))
-        copies.append((m["lregs"][k], words_le(p("regs"))))
+        regs = words_le(p("regs"))
+        if m.get("onehot"):
+            regs[2] = (regs[2] & ~0xF) | 1 << (regs[2] & 3)
+        copies.append((m["lregs"][k], regs))
     sprites = words_le(os.path.join(d, "spriteram_at_draw.bin"))
     vregs = words_le(os.path.join(d, "videoregs_at_draw.bin"))[:8]
     cut = 1024
     if budget:
         base = bank * 0x2000
-        cut = budget_cut(sprites, base, PARENT.get(s, s) in ("ddonpach", "donpachi"), vregs[5],
-                         info["width"], info["height"])
+        cut = budget_cut(sprites, base, PARENT.get(s, s) in ("ddonpach", "donpachi", "pwrinst2"), vregs[5],
+                         512 if m.get("onehot") else info["width"], info["height"])
         sprites[base + 8 * cut: base + 0x2000] = [0] * (0x2000 - 8 * cut)
     copies.append((m["sprites"], sprites))
     vregs[4] = (vregs[4] & ~3) | bank

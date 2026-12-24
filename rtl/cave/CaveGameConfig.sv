@@ -11,6 +11,11 @@
 // Gallet (9) and Sailor Moon (10) are this port's own, as build_rom.py packs
 // them: the 4 MB program region, the EEPROM, the Z80's 512 KB, the two OKIs'
 // 2 MB each, then the layers (layer 2 in the 6bpp form) and the sprites.
+// Power Instinct 2 (7) and Gogetsuji Legends (8) are its own too, one layout
+// for both: the 2 MB program and the 1 MB data ROM at 600000, the EEPROM, the
+// Z80's 128 KB, the OKIs' 4 MB each, MAME's layers 0, 1, 2 and 3 (its layer 2
+// this board's fourth, pwrinst2_layer_2; its layer 3 this one's layer 2), and
+// the sprites, which the loader puts in order as it writes them.
 module CaveGameConfig (
   input      [3:0]  game_index,
   output reg [8:0]  granularity,
@@ -207,47 +212,25 @@ module CaveGameConfig (
         sprite_zoom         = 1'b1;
       end
 
-      GAME_PWRINST2: begin
-        granularity          = 9'h010;
-        eeprom_offset        = 32'h0020_0000;
-        sound_0_device       = SOUND_DEVICE_Z80;
-        sound_0_rom_offset   = 32'h0020_0080;
-        sound_1_rom_offset   = 32'h0022_0080;
-        sound_2_rom_offset   = 32'h0062_0080;
-        layer_0_format       = GFX_FORMAT_4BPP;
-        layer_0_rom_offset   = 32'h00a2_0080;
-        layer_0_palette_bank = 2'h2;
-        layer_1_format       = GFX_FORMAT_4BPP;
-        layer_1_rom_offset   = 32'h00c2_0080;
-        layer_1_palette_bank = 2'h0;
-        layer_2_format       = GFX_FORMAT_4BPP;
-        layer_2_rom_offset   = 32'h00e2_0080;
-        pwrinst2_layer_2_rom_offset = 32'h00d2_0080;
-        layer_2_palette_bank = 2'h1;
-        sprite_format        = GFX_FORMAT_4BPP_MSB;
-        sprite_rom_offset    = 32'h00ea_0080;
-        sprite_zoom          = 1'b0;
-      end
-
-      GAME_PLEGENDS: begin
+      GAME_PWRINST2, GAME_PLEGENDS: begin
         granularity          = 9'h010;
         eeprom_offset        = 32'h0030_0000;
         sound_0_device       = SOUND_DEVICE_Z80;
         sound_0_rom_offset   = 32'h0030_0080;
-        sound_1_rom_offset   = 32'h0034_0080;
-        sound_2_rom_offset   = 32'h0074_0080;
+        sound_1_rom_offset   = 32'h0032_0080;
+        sound_2_rom_offset   = 32'h0072_0080;
         layer_0_format       = GFX_FORMAT_4BPP;
-        layer_0_rom_offset   = 32'h00b4_0080;
+        layer_0_rom_offset   = 32'h00b2_0080;
         layer_0_palette_bank = 2'h2;
         layer_1_format       = GFX_FORMAT_4BPP;
-        layer_1_rom_offset   = 32'h00d4_0080;
+        layer_1_rom_offset   = 32'h00d2_0080;
         layer_1_palette_bank = 2'h0;
         layer_2_format       = GFX_FORMAT_4BPP;
-        layer_2_rom_offset   = 32'h0114_0080;
-        pwrinst2_layer_2_rom_offset = 32'h00f4_0080;
+        layer_2_rom_offset   = 32'h0112_0080;
+        pwrinst2_layer_2_rom_offset = 32'h00f2_0080;
         layer_2_palette_bank = 2'h1;
         sprite_format        = GFX_FORMAT_4BPP_MSB;
-        sprite_rom_offset    = 32'h011c_0080;
+        sprite_rom_offset    = 32'h011a_0080;
         sprite_zoom          = 1'b0;
       end
 

@@ -19,7 +19,6 @@ module CaveLayerProcessor #(
   input         clock,
   input         io_ctrl_enable,
   input  [1:0]  io_ctrl_format,
-  input         io_ctrl_zero4bppPenF,
   input         io_ctrl_pwrinst2,
   input         io_ctrl_tileBank,       // Sailor Moon's layer 2: 8 x 8 codes < 0x10000 + 0x40000
   input         io_ctrl_rowEffectUp,    // Sailor Moon: the row effect a line up when flipped too
@@ -136,24 +135,6 @@ module CaveLayerProcessor #(
   wire [31:0] pixels4bppRaw =
     tileOffset_y[0] ? io_ctrl_tileRom_dout[31:0] : io_ctrl_tileRom_dout[63:32];
 
-  function [3:0] decode4bppPen;
-    input        zeroPenF;
-    input  [3:0] rawPen;
-    begin
-      decode4bppPen = (zeroPenF && (rawPen == 4'hF)) ? 4'h0 : rawPen;
-    end
-  endfunction
-
-  wire [31:0] pixels4bppDecoded = {
-    decode4bppPen(io_ctrl_zero4bppPenF, pixels4bppRaw[31:28]),
-    decode4bppPen(io_ctrl_zero4bppPenF, pixels4bppRaw[27:24]),
-    decode4bppPen(io_ctrl_zero4bppPenF, pixels4bppRaw[23:20]),
-    decode4bppPen(io_ctrl_zero4bppPenF, pixels4bppRaw[19:16]),
-    decode4bppPen(io_ctrl_zero4bppPenF, pixels4bppRaw[15:12]),
-    decode4bppPen(io_ctrl_zero4bppPenF, pixels4bppRaw[11:8]),
-    decode4bppPen(io_ctrl_zero4bppPenF, pixels4bppRaw[7:4]),
-    decode4bppPen(io_ctrl_zero4bppPenF, pixels4bppRaw[3:0])
-  };
   wire [7:0] pixel8bpp_0 = {io_ctrl_tileRom_dout[55:52], io_ctrl_tileRom_dout[63:60]};
   wire [7:0] pixel8bpp_1 = {io_ctrl_tileRom_dout[51:48], io_ctrl_tileRom_dout[59:56]};
   wire [7:0] pixel8bpp_2 = {io_ctrl_tileRom_dout[39:36], io_ctrl_tileRom_dout[47:44]};
@@ -252,35 +233,35 @@ module CaveLayerProcessor #(
       pixReg_0 <=
         format8bpp
           ? pixel8bpp_0
-          : format6bpp ? pixel6bpp_0 : {4'h0, pixels4bppDecoded[31:28]};
+          : format6bpp ? pixel6bpp_0 : {4'h0, pixels4bppRaw[31:28]};
       pixReg_1 <=
         format8bpp
           ? pixel8bpp_1
-          : format6bpp ? pixel6bpp_1 : {4'h0, pixels4bppDecoded[27:24]};
+          : format6bpp ? pixel6bpp_1 : {4'h0, pixels4bppRaw[27:24]};
       pixReg_2 <=
         format8bpp
           ? pixel8bpp_2
-          : format6bpp ? pixel6bpp_2 : {4'h0, pixels4bppDecoded[23:20]};
+          : format6bpp ? pixel6bpp_2 : {4'h0, pixels4bppRaw[23:20]};
       pixReg_3 <=
         format8bpp
           ? pixel8bpp_3
-          : format6bpp ? pixel6bpp_3 : {4'h0, pixels4bppDecoded[19:16]};
+          : format6bpp ? pixel6bpp_3 : {4'h0, pixels4bppRaw[19:16]};
       pixReg_4 <=
         format8bpp
           ? pixel8bpp_4
-          : format6bpp ? pixel6bpp_4 : {4'h0, pixels4bppDecoded[15:12]};
+          : format6bpp ? pixel6bpp_4 : {4'h0, pixels4bppRaw[15:12]};
       pixReg_5 <=
         format8bpp
           ? pixel8bpp_5
-          : format6bpp ? pixel6bpp_5 : {4'h0, pixels4bppDecoded[11:8]};
+          : format6bpp ? pixel6bpp_5 : {4'h0, pixels4bppRaw[11:8]};
       pixReg_6 <=
         format8bpp
           ? pixel8bpp_6
-          : format6bpp ? pixel6bpp_6 : {4'h0, pixels4bppDecoded[7:4]};
+          : format6bpp ? pixel6bpp_6 : {4'h0, pixels4bppRaw[7:4]};
       pixReg_7 <=
         format8bpp
           ? pixel8bpp_7
-          : format6bpp ? pixel6bpp_7 : {4'h0, pixels4bppDecoded[3:0]};
+          : format6bpp ? pixel6bpp_7 : {4'h0, pixels4bppRaw[3:0]};
 `ifdef CAVE_ENABLE_DEBUG_OVERLAY
       debugPixPriorityReg <= tileReg_priority;
       debugPixPaletteReg <= tileReg_colorCode;

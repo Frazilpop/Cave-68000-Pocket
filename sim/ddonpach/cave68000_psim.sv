@@ -79,8 +79,8 @@ module cave68000_psim #(
   output wire        dbg_gpu_idle, dbg_fb_writes_idle, dbg_fb_clear_busy, dbg_swap_clean,
   output wire [1:0]  dbg_spr_bank, dbg_drawn_bank,
   output wire [2:0]  dbg_pulses,         // coin 1, coin 2, service stretchers running
-  output wire [2:0]  dbg_layer_req,      // the layers' requests into their caches
-  output wire [2:0]  dbg_tile_rd,        // and the caches' reads out to the memory
+  output wire [3:0]  dbg_layer_req,      // the layers' requests into their caches
+  output wire [3:0]  dbg_tile_rd,        // and the caches' reads out to the memory
   output wire        dbg_as, dbg_rw, dbg_uds, dbg_lds, dbg_dtack,
   output wire [2:0]  dbg_fc,
   output wire [23:0] dbg_addr,
@@ -104,7 +104,7 @@ module cave68000_psim #(
   output wire [39:0] dbg_z80_time,       // the sound board's clock of the access (MAME's time)
   output wire        dbg_ym_sample,
   output wire [15:0] dbg_ym_left, dbg_ym_right,
-  output wire [6:0]  dbg_rom_req,         // the seven read ports, for their wait counts
+  output wire [7:0]  dbg_rom_req,         // the read ports, for their wait counts
   // save states: the board's window
   input  wire        ss_rst, ss_save, ss_go,
   output wire [1:0]  ss_status,
@@ -123,10 +123,17 @@ module cave68000_psim #(
   output wire [7:0]  dbg_voices
 );
   localparam int unsigned AW = 25;
+`ifdef CAVE_PWR
+  localparam int unsigned NP = 8;
+  localparam logic [NP-1:0] URGENT = 8'b1001_1100;
+`else
+  localparam int unsigned NP = 7;
+  localparam logic [NP-1:0] URGENT = 7'b001_1100;
+`endif
 
-  wire [6:0]      rom_req, rom_ack;
-  wire [7*AW-1:0] rom_addr;
-  wire [7*64-1:0] rom_dout;
+  wire [NP-1:0]    rom_req, rom_ack;
+  wire [NP*AW-1:0] rom_addr;
+  wire [NP*64-1:0] rom_dout;
   wire [1:0]      row_req, row_we, row_ack;
   wire [43:0]     row_addr;
   wire [31:0]     row_wmask;
@@ -136,7 +143,8 @@ module cave68000_psim #(
   wire [31:0]     row_rd_word;
 
   wire        xram_rd, xram_wr;
-  wire [15:0] xram_addr, xram_din, xram_dout;
+  wire [16:0] xram_addr;
+  wire [15:0] xram_din, xram_dout;
   wire [1:0]  xram_mask;
 
   // the shell's input mapping, on the board's vblank brought to clk_cpu as
@@ -214,9 +222,9 @@ module cave68000_psim #(
   int unsigned sd_viol;
 
   cave_sdram #(
-    .COL_BITS (10), .NP (7),
+    .COL_BITS (10), .NP (NP),
     .T_REFI (700), .T_RC (11), .INIT_NOP (2000),
-    .URGENT (7'b001_1100), .ACK_HOLD (1)
+    .URGENT (URGENT), .ACK_HOLD (1)
   ) sdram (
     .clk (clk), .rst_n (!rst_por), .ready (sdram_ready), .rd_lat_sel (2'd3), .ref_restart (ss_settle),
     .sd_cke (sd_cke), .sd_cs_n (sd_cs_n), .sd_ras_n (sd_ras_n), .sd_cas_n (sd_cas_n),
@@ -310,9 +318,10 @@ module cave68000_psim #(
     .game (game), .rot (rot), .underscan (underscan), .clk_vid (clk_pix),
     .video_rgb (apf_rgb), .video_de (apf_de), .video_hs (apf_hs), .video_vs (apf_vs), .video_skip ()
   );
-  // 1.2.0's scaler mode, as its core_top chose it
+  // 1.2.0's scaler mode, as its core_top chose it (Power Instinct 2 and
+  // Gogetsuji Legends, which it had not, as the other wide games)
   wire [2:0] ref_slot = (game == 4'd6) ? 3'd2 :
-                        (game == 4'd4 || game == 4'd10) ? 3'd0 :
+                        (game == 4'd4 || game == 4'd7 || game == 4'd8 || game == 4'd10) ? 3'd0 :
                         (rot == 2'd1) ? 3'd0 :
                         (rot == 2'd2) ? 3'd3 : 3'd1;
   pocket_video_ref video_ref (
@@ -344,7 +353,7 @@ module cave68000_psim #(
   assign dbg_spr_bank       = mem.board._main_io_gpuMem_sprite_regs_bank;
   assign dbg_drawn_bank     = mem.board.drawn_bank;
   assign dbg_pulses         = {mem.board.main.servicePulseActive, mem.board.main.coin2PulseActive, mem.board.main.coin1PulseActive};
-  assign dbg_layer_req      = {mem.board._xing_2_rd, mem.board._xing_1_rd, mem.board._xing_0_rd};
+  assign dbg_layer_req      = {mem.board._xing_3_rd, mem.board._xing_2_rd, mem.board._xing_1_rd, mem.board._xing_0_rd};
   assign dbg_tile_rd        = mem.board.tile_rd;
   assign dbg_sprite_swap  = mem.board._main_io_spriteFrameBufferSwap;
   assign dbg_fb_read_page = mem.board.spriteFrameBuffer.pageFlipper.read_index;
@@ -407,7 +416,7 @@ module cave68000_psim #(
   assign {dbg_z80_reset, dbg_z80_cmd, dbg_z80_act, dbg_z80_acc, dbg_z80_io, dbg_z80_wr, dbg_z80_m1, dbg_z80_addr, dbg_z80_data, dbg_z80_late, dbg_z80_time} = '0;
   assign {dbg_ym_sample, dbg_ym_left, dbg_ym_right} = '0;
 `endif
-  assign dbg_rom_req  = rom_req;
+  assign dbg_rom_req  = 8'(rom_req);
 endmodule
 
 `default_nettype wire
