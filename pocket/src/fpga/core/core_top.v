@@ -32,8 +32,8 @@
 //   0xF7000000    analogizer.bin, the Analogizer's      pocket_analogizer
 //                 settings (write only)
 //   0xF8000000-   APF command bridge                    core_bridge_cmd
-//   0x40000000-   save state, 0x50000 bytes, r/w        pocket_state
-//                 (CAVE_SS)
+//   0x40000000-   save state, 0x50000 bytes (CAVE_PWR:  pocket_state
+//                 0x60000), r/w (CAVE_SS)
 //
 // DATA SLOTS (dist/Cores/frazilpop.Cave 68000/data.json), in table order:
 //
@@ -45,15 +45,19 @@
 
 `default_nettype none
 
-// The sound counter of the overlay (DIAGNOSTICS) is in the two bitstreams
-// with a sound board of their own, DonPachi's and the Z80's.
+// The four bitstreams: the main one (none of these), DonPachi's (CAVE_OKI),
+// Air Gallet's and Sailor Moon's (CAVE_Z80), and Power Instinct 2's and
+// Gogetsuji Legends' (CAVE_Z80 and CAVE_PWR).
+//
+// The sound counter of the overlay (DIAGNOSTICS) is in the three bitstreams
+// with a sound board of their own, DonPachi's and the two with a Z80.
 `ifdef CAVE_OKI
 `define CORE_SND_DIAG
 `elsif CAVE_Z80
 `define CORE_SND_DIAG
 `endif
 
-// Save states (Memories and Sleep), on all three bitstreams. Without CAVE_SS
+// Save states (Memories and Sleep), on all four bitstreams. Without CAVE_SS
 // the core answers savestate_supported 0 (a fit for room, or a test).
 `define CAVE_SS
 
@@ -278,7 +282,13 @@ input   wire    [15:0]  cont4_trig
 
 localparam SDR_COL = 10;                    // AS4C32M16MSA: 8192 x 1024 x 4
 localparam SDR_AW  = 2 + 13 + SDR_COL;      // 25: word address [25:1], 64 MB
+`ifdef CAVE_PWR
+localparam NP      = 8;                     // the board's SDRAM read ports: port 7 the fourth layer
+localparam SS_SIZE = 32'h0006_0000;         // a save state's file, bytes
+`else
 localparam NP      = 7;                     // the board's SDRAM read ports
+localparam SS_SIZE = 32'h0005_0000;         // a save state's file, bytes
+`endif
 // One more at the controller than the board has: port NP is the shell's own
 // SDRAM read-back check (see DIAGNOSTICS below). The board never sees it.
 localparam NPS     = NP + 1;
@@ -313,9 +323,9 @@ assign user1 = 1'bZ;
 assign aux_scl = 1'bZ;
 assign vpll_feed = 1'bZ;
 
-// The SRAM is not used: the 68000's work RAM stays in block RAM, where
-// upstream has it. Every control held inactive, the bus let go.
-// sram: the Z80 build's 68000 RAM (pocket_sram, below); idle on the others
+// sram: the 68000's RAM on the two builds with a Z80 (pocket_sram, below).
+// The others keep it in block RAM, where upstream has it, and leave the SRAM
+// idle: every control held inactive, the bus let go.
 `ifndef CAVE_Z80
 assign sram_a    = 17'd0;
 assign sram_dq   = 16'hzzzz;
@@ -400,7 +410,8 @@ wire [31:0] ss_bridge_rd;
 //                      3 esprade(j, jo); 4 uopoko(j); 5 guwange(s);
 //                      6 gaia, theroes(a); on their own bitstreams 2 the
 //                      donpachi sets (CAVE_OKI), 9 the agallet sets and
-//                      10 the sailormn sets (CAVE_Z80)
+//                      10 the sailormn sets (CAVE_Z80), 7 the pwrinst2
+//                      sets and 8 the plegends sets (CAVE_PWR)
 //   0xF1000000         write 1: Test Mode, an action: one press of the
 //                      board's test button (a 1 ms pulse; upstream stretches
 //                      its edge into a press of 2.5 s, which the games take
@@ -541,8 +552,8 @@ wire            rtc_valid;
 `ifdef CAVE_SS
 wire            savestate_supported   = 1'b1;
 wire    [31:0]  savestate_addr        = 32'h4000_0000;
-wire    [31:0]  savestate_size        = 32'h0005_0000;
-wire    [31:0]  savestate_maxloadsize = 32'h0005_0000;
+wire    [31:0]  savestate_size        = SS_SIZE;
+wire    [31:0]  savestate_maxloadsize = SS_SIZE;
 `else
 wire            savestate_supported   = 1'b0;
 wire    [31:0]  savestate_addr        = 32'd0;
@@ -751,7 +762,7 @@ synch_3 s_k1_type (.i(cont1_key[31:28] == 4'h1 && !p1_snac), .o(k1_pocket),
 wire [1:0] rot_cpu, rapid_cpu;
 pocket_sync_bus #(.W(2)) s_rot_cpu   (.clk (clk_cpu), .d (rot_74),   .q (rot_cpu));
 pocket_sync_bus #(.W(2)) s_rapid_cpu (.clk (clk_cpu), .d (rapid_74), .q (rapid_cpu));
-wire       vert_cpu = !(game == 4'd4 || game == 4'd6 || game == 4'd10);
+wire       vert_cpu = !(game == 4'd4 || game == 4'd6 || game == 4'd7 || game == 4'd8 || game == 4'd10);
 wire [1:0] rot_in = vert_cpu && k1_pocket ? rot_cpu : 2'd0;
 
 wire [7:0] in_p1, in_p2;
@@ -794,9 +805,12 @@ wire [63:0]       ldr_rd_dout;
 
 // UNPACK: Air Gallet's and Sailor Moon's files with the chips as they are
 // (pocket_rom_loader); it reads Sailor Moon's sprites back on port NP before
-// rom_loaded rises, the read-back check's only after.
+// rom_loaded rises, the read-back check's only after. TILES: Power Instinct
+// 2's and Gogetsuji Legends' sprites, put in the board's order.
 pocket_rom_loader #(.SDR_AW(SDR_AW)
-`ifdef CAVE_Z80
+`ifdef CAVE_PWR
+    , .TILES(1'b1)
+`elsif CAVE_Z80
     , .UNPACK(1'b1)
 `endif
 ) u_loader (
@@ -868,11 +882,15 @@ assign dram_dq = sd_dq_oe ? sd_dq_o : 16'bZ;
 cave_sdram #(
     .COL_BITS (SDR_COL),
     .NP       (NPS),
-    // The layers' tile reads (ports 2-4) are the only ones with a deadline:
+    // The layers' tile reads (ports 2-4, and 7) are the only ones with a deadline:
     // the layer processors take their pixels from whatever has come back
     // about 76 clocks after a tile's address (sim/ddonpach). The program,
     // the samples and the sprites wait; so does the read-back check.
+`ifdef CAVE_PWR
+    .URGENT   (9'b0_1001_1100),
+`else
     .URGENT   (8'b0001_1100),
+`endif
     // 8192 rows per 64 ms = one refresh per 7.8 us = 750 cycles at 96 MHz;
     // 700 keeps margin for a refresh deferred behind the layers.
     .T_REFI   (700),
@@ -1016,7 +1034,7 @@ always @(posedge clk_cpu) begin
     ss_rst           <= rst_por | ~board_loaded | ss_abort;
 end
 
-pocket_state u_state (
+pocket_state #(.SIZE (SS_SIZE)) u_state (
     .clk_74a             (clk_74a),
     .clk                 (clk_cpu),
     .bridge_endian_little(bridge_endian_little),
@@ -1075,7 +1093,8 @@ wire        snd_sample, snd_overrun, spr_swap, cpu_as;
 wire        diag_clr;
 wire [15:0] fb_rows_written, fb_rows_read, fb_rd_wait_max;
 wire        xram_rd, xram_wr;
-wire [15:0] xram_addr, xram_din, xram_dout;
+wire [16:0] xram_addr;
+wire [15:0] xram_din, xram_dout;
 wire [1:0]  xram_mask;
 
 `ifdef CAVE_Z80
@@ -1202,8 +1221,8 @@ cave68000_mem #(.AW(SDR_AW)) u_board (
 //   3 high half: frame buffer rows written in the last frame; low: rows read
 //   4 the main bitstream: the longest sprite draw, a page swap to the last
 //     row written after it, clocks of 96 MHz (a frame is 1,671,168).
-//     DonPachi's (CAVE_OKI) and Air Gallet's and Sailor Moon's (CAVE_Z80):
-//     the sound – first digit 1 (DonPachi's) or 2 (the Z80's), the next
+//     The other three: the sound – first digit 1 (DonPachi's), 2 (Air
+//     Gallet's and Sailor Moon's) or 3 (Power Instinct 2's), the next
 //     three the reads made on the sound ROM port in the last frame (port 1,
 //     held at FFF; the Z80's cache fills and the OKIs' samples together),
 //     low half the loudest sample out of the board (|snd|) since the
@@ -1279,6 +1298,9 @@ always @(posedge clk) begin
     end else begin
         for (p = 2; p <= 4; p = p + 1)
             if (rom_req[p] && w_cnt[p] > w_layer) w_layer <= w_cnt[p];
+`ifdef CAVE_PWR
+        if (rom_req[7] && w_cnt[7] > w_layer) w_layer <= w_cnt[7];
+`endif
         if (rom_req[0] && w_cnt[0] > w_prog) w_prog <= w_cnt[0];
         for (p = 5; p <= 6; p = p + 1)
             if (rom_req[p] && w_cnt[p] > w_spr) w_spr <= w_cnt[p];
@@ -1385,6 +1407,8 @@ always @(posedge clk_cpu)
     else if (snd_sample && snd_abs > snd_peak) snd_peak <= snd_abs;
 `ifdef CAVE_OKI
 wire [31:0] diag_c4 = {4'd1, snd_lines_f, snd_peak};
+`elsif CAVE_PWR
+wire [31:0] diag_c4 = {4'd3, snd_lines_f, snd_peak};
 `else
 wire [31:0] diag_c4 = {4'd2, snd_lines_f, snd_peak};
 `endif

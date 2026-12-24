@@ -46,10 +46,12 @@ qdb/
 /pocket/dist/Cores/*/bitstream.rbf_r
 /pocket/dist/Cores/*/donpachi.rbf_r
 /pocket/dist/Cores/*/agallet.rbf_r
-# DonPachi's and the Z80's revisions, written from ap_core.qsf by
-# pocket/build.sh --oki and --z80
+/pocket/dist/Cores/*/pwrinst2.rbf_r
+# the other three revisions, written from ap_core.qsf by pocket/build.sh
+# --oki, --z80 and --pwr
 /pocket/src/fpga/ap_core_oki.qsf
 /pocket/src/fpga/ap_core_z80.qsf
+/pocket/src/fpga/ap_core_pwr.qsf
 
 # --------------------------------------------------------------- verilator
 obj_dir/

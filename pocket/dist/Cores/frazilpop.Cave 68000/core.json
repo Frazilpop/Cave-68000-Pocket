@@ -41,6 +41,11 @@
                 "name": "agallet",
                 "id": 2,
                 "filename": "agallet.rbf_r"
+            },
+            {
+                "name": "pwrinst2",
+                "id": 3,
+                "filename": "pwrinst2.rbf_r"
             }
         ]
     }

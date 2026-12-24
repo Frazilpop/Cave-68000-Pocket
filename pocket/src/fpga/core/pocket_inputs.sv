@@ -8,7 +8,7 @@
 //
 //   p1/p2 = {b4,b3,b2,b1,right,left,down,up} is exactly key[7:0]:
 //   up, down, left, right, A (button 1, shot), B (button 2, bomb), X (button
-//   3), Y (button 4, gaia and theroes). Select (key[14]) is the coin, Start
+//   3), Y (button 4, gaia, theroes and the fighters). Select (key[14]) is the coin, Start
 //   (key[15]) is start.
 //
 // Rapid shot is button 1 pressed on one frame and released on the next,
@@ -27,9 +27,10 @@
 //   1  X (key[6]); X is then no longer button 3
 //   2  R and X, either; X is no longer button 3
 //   3  Off: R does nothing, X is button 3
-// The beat 'em ups play with button 3 (game ids 6, Gaia Crusaders and Thunder
-// Heroes, and 10, Sailor Moon), so there X is always button 3 and R is rapid
-// shot at every setting but Off. The shooters keep the setting as it is, even
+// The beat 'em ups and the fighters play with button 3 (game ids 6, Gaia
+// Crusaders and Thunder Heroes, 7, Power Instinct 2, 8, Gogetsuji Legends,
+// and 10, Sailor Moon), so there X is always button 3 and R is rapid shot at
+// every setting but Off. The shooters keep the setting as it is, even
 // those with a button 3 in their input test (Guwange's goes unused).
 //
 // rot turns player 1's D-pad to the game's directions in Tate (0 as it is,
@@ -75,7 +76,7 @@ module pocket_inputs (
     wire [15:0] k2 = k2_in & up2;
 
     reg  beatem = 1'b0;               // a game that plays with button 3
-    always @(posedge clk) beatem <= (game == 4'd6 || game == 4'd10);
+    always @(posedge clk) beatem <= (game == 4'd6 || game == 4'd7 || game == 4'd8 || game == 4'd10);
 
     wire on_r = beatem ? (rapid != 2'd3) : (rapid == 2'd0 || rapid == 2'd2);
     wire on_x = !beatem && (rapid == 2'd1 || rapid == 2'd2);

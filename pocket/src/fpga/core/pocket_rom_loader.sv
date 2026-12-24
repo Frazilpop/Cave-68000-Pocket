@@ -64,13 +64,21 @@
 // back from SDRAM on read port `rd_*` in address order and snoops it then,
 // before rom_loaded rises. The sprites are the file's last region, so the
 // board sees the same words in the same order from either kind of file.
+//
+// POWER INSTINCT 2'S AND GOGETSUJI LEGENDS' (TILES, their bitstream only)
+//
+// Their files hold the sprite ROMs as they are, whose words are out of order
+// within each 128-byte tile (cave.cpp's pwrinst2_decrypt_cb). A word is
+// written, and snooped, at its place in the tile: six address bits swapped.
+// The sprites are the file's last region, from 0x11a0080.
 
 `default_nettype none
 
 module pocket_rom_loader #(
     parameter int unsigned SDR_AW = 25,
     parameter int unsigned QUIET  = 1024,
-    parameter bit          UNPACK = 1'b0     // Air Gallet's and Sailor Moon's second kind
+    parameter bit          UNPACK = 1'b0,    // Air Gallet's and Sailor Moon's second kind
+    parameter bit          TILES  = 1'b0     // Power Instinct 2's and Gogetsuji Legends' sprites
 )(
     input  wire              clk_74a,
     input  wire              bridge_wr,
@@ -190,6 +198,11 @@ module pocket_rom_loader #(
                             s1_rel[5],  s1_rel[15], s1_rel[7],  s1_rel[2],  s1_rel[11], s1_rel[8],
                             s1_rel[13]} ^ 19'h4A862};
 
+    // TILES: the word's place in its 64 (the region starts on a tile's edge)
+    localparam [SDR_AW:1] W_PI_SPR = 'h8D0040;
+    wire [SDR_AW:1]   t_addr = TILES && f_addr >= W_PI_SPR ?
+                               {f_addr[SDR_AW:7], f_addr[2], f_addr[4], f_addr[6], f_addr[1], f_addr[3], f_addr[5]} : f_addr;
+
     // the sprite region read back, in address order (Sailor Moon's second kind)
     reg               rb_need, rb_on, rb_have, rb_gap;
     reg  [1:0]        rb_j;
@@ -230,7 +243,7 @@ module pocket_rom_loader #(
                     dl_wr  <= snoop;
                 end
             end else if (!UNPACK && !f_empty && mem_ready && !acked) begin
-                {wr_addr, wr_din} <= fifo[rp[2:0]];
+                {wr_addr, wr_din} <= {t_addr, f_data};
                 rp     <= rp + 4'd1;
                 wr_req <= 1'b1;
             end else if (UNPACK && s2_v && mem_ready && !acked) begin

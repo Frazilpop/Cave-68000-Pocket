@@ -5,11 +5,14 @@
 // sound board do not fit the chip's 308 M10K blocks (357 asked for). The
 // 68000's work RAM (64 KB) and Sailor Moon's three layer scratchpads (10 KB
 // each) are RAM only the 68000 reads, one access at a time: cave68000's xram
-// port, served here from the Pocket's SRAM, 112 blocks fewer.
+// port, served here from the Pocket's SRAM, 112 blocks fewer. Power Instinct
+// 2's build does the same: its work RAM, its four layers' scratchpads and the
+// RAM after its sprites'.
 //
 // THE PART. AS6C2016-55: 128K x 16 asynchronous SRAM, 55 ns. No chip select
 // reaches the FPGA (it is tied active on the board); OE# frames a read, WE#
-// a write, UB#/LB# pick the bytes. Only the low 64K words are used.
+// a write, UB#/LB# pick the bytes. The Z80 build uses the low 64K words,
+// Power Instinct 2's more.
 //
 // WHEN THE 68000 TAKES ITS DATA. A block RAM in Main answered on the clock
 // after the read strobe (the strobe is the first clock of AS), and the
@@ -41,7 +44,7 @@
 //
 // POWER-ON. A block RAM came up zero, and so did MAME's RAM the traces were
 // held to; the SRAM comes up with anything in it (or another core's data).
-// After rst every word is written zero, ~10 ms, before ready: the shell
+// After rst every word is written zero, ~20 ms, before ready: the shell
 // holds the board until it is. A reset of the game alone leaves the RAM as
 // it is, as it left the block RAMs.
 //
@@ -59,7 +62,7 @@ module pocket_sram (
     // the board's xram port (cave68000)
     input  wire        rd,              // unused: the address is read anyway
     input  wire        wr,
-    input  wire [15:0] addr,
+    input  wire [16:0] addr,
     input  wire [1:0]  mask,            // [1] the upper byte
     input  wire [15:0] din,
     output reg  [15:0] dout,
@@ -85,7 +88,7 @@ module pocket_sram (
     reg [2:0]  state;
     reg [15:0] wd;
     reg [1:0]  wm;
-    reg [15:0] ca;                      // the clear's address
+    reg [16:0] ca;                      // the clear's address
     reg        clearing;
 
     always @(posedge clk) begin
@@ -94,7 +97,7 @@ module pocket_sram (
             state      <= S_CLR;
             clearing   <= 1'b1;
             ready      <= 1'b0;
-            ca         <= 16'd0;
+            ca         <= 17'd0;
             sram_a     <= 17'd0;
             sram_dq_oe <= 1'b0;
             sram_oe_n  <= 1'b1;
@@ -104,7 +107,7 @@ module pocket_sram (
         end else begin
             case (state)
             S_IDLE: begin
-                sram_a    <= {1'b0, addr};
+                sram_a    <= addr;
                 sram_oe_n <= 1'b0;
                 sram_ub_n <= 1'b0;
                 sram_lb_n <= 1'b0;
@@ -116,7 +119,7 @@ module pocket_sram (
                 end
             end
             S_CLR: begin                            // as a write's E0
-                sram_a <= {1'b0, ca};
+                sram_a <= ca;
                 wd     <= 16'd0;
                 wm     <= 2'b11;
                 state  <= S_W1;
@@ -139,16 +142,16 @@ module pocket_sram (
                 sram_ub_n  <= 1'b0;
                 sram_lb_n  <= 1'b0;
                 if (clearing) begin
-                    ca <= ca + 16'd1;
-                    if (ca == 16'hFFFF) begin
+                    ca <= ca + 17'd1;
+                    if (&ca) begin
                         clearing <= 1'b0;
                         ready    <= 1'b1;
-                        sram_a   <= {1'b0, addr};
+                        sram_a   <= addr;
                         state    <= S_IDLE;
                     end else
                         state    <= S_CLR;
                 end else begin
-                    sram_a <= {1'b0, addr};         // OE# low on the next clock (S_IDLE)
+                    sram_a <= addr;         // OE# low on the next clock (S_IDLE)
                     state  <= S_IDLE;
                 end
             end

@@ -16,8 +16,9 @@ The Pocket framework round the board is Analogue's openFPGA core template,
 under Analogue's APF Software License Agreement.
 
 ------------------------------------------------------------------------------
-ymfm – the YM2151's sine, power, phase step, envelope and detune tables
-(Air Gallet and Sailor Moon's sound board)
+ymfm – the YM2151's and the YM2203's sine, power, phase step, envelope,
+detune and volume tables (the sound boards of Air Gallet and Sailor Moon,
+and of Power Instinct 2 and Gogetsuji Legends)
 ------------------------------------------------------------------------------
 
 BSD 3-Clause License
@@ -53,7 +54,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-TV80 – the Z80 of Air Gallet and Sailor Moon's sound board
+TV80 – the Z80 of the same sound boards
 (based on Daniel Wallner's T80)
 ------------------------------------------------------------------------------
 

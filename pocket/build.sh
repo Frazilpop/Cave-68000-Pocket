@@ -10,9 +10,12 @@
 #                              the macro added, written here each time
 #   pocket/build.sh --z80      Air Gallet's and Sailor Moon's: the Z80 sound
 #                              board (CAVE_Z80), the revision ap_core_z80
+#   pocket/build.sh --pwr      Power Instinct 2's and Gogetsuji Legends': the
+#                              Z80 board with a YM2203, a fourth layer
+#                              (CAVE_Z80 and CAVE_PWR), ap_core_pwr
 #
-# The fitter's seed is ap_core.qsf's for the main revision; each of the other
-# two has its own below (rev_seed), the one that met timing for its sources,
+# The fitter's seed is ap_core.qsf's for the main revision; each of the
+# others has its own below (rev_seed), the one that met timing for its sources,
 # so that this script rebuilds the bitstream bitstreams.txt records.
 #
 # Runs Quartus Prime Lite 21.1 in Docker (raetro/quartus:21.1, linux/amd64),
@@ -29,7 +32,7 @@
 # every clock meets timing is the bit-reversed bitstream the Pocket loads
 # written to pocket/dist/Cores/frazilpop.Cave 68000/bitstream.rbf_r (with
 # --oki, donpachi.rbf_r, which DonPachi's instance JSONs select; with --z80,
-# agallet.rbf_r, Air Gallet's and Sailor Moon's). On negative
+# agallet.rbf_r, Air Gallet's and Sailor Moon's; with --pwr, pwrinst2.rbf_r). On negative
 # slack the script fails and leaves dist alone; the bitstream it made is kept
 # as build/pocket/quartus/<name>.failed for a look. A bitstream that met
 # timing is recorded in build/pocket/bitstreams.txt (SHA-256, name, the
@@ -53,7 +56,8 @@ for arg in "$@"; do
         --clean) clean=1 ;;
         --oki) rev=ap_core_oki out_name=donpachi.rbf_r rev_seed=5 ;;
         --z80) rev=ap_core_z80 out_name=agallet.rbf_r rev_seed=6 ;;
-        -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+        --pwr) rev=ap_core_pwr out_name=pwrinst2.rbf_r rev_seed=6 ;;
+        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "build.sh: unknown argument '$arg'" >&2; exit 2 ;;
     esac
 done
@@ -116,11 +120,12 @@ if [ "$rev" != ap_core ]; then
     case "$rev" in
         ap_core_oki) what="DonPachi's bitstream" flag=--oki macro=CAVE_OKI ;;
         ap_core_z80) what="Air Gallet's and Sailor Moon's bitstream" flag=--z80 macro=CAVE_Z80 ;;
+        ap_core_pwr) what="Power Instinct 2's and Gogetsuji Legends' bitstream" flag=--pwr macro="CAVE_Z80 CAVE_PWR" ;;
     esac
     { sed "s/^set_global_assignment -name SEED .*/set_global_assignment -name SEED $rev_seed/" "$fpga/ap_core.qsf"
       echo
       echo "# $what (pocket/build.sh $flag writes this file from ap_core.qsf)"
-      echo "set_global_assignment -name VERILOG_MACRO \"$macro=1\""
+      for m in $macro; do echo "set_global_assignment -name VERILOG_MACRO \"$m=1\""; done
     } > "$fpga/$rev.qsf"
 fi
 

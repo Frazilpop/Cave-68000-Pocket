@@ -10,7 +10,8 @@
 
 module tb_loader #(
     parameter int unsigned AW = 25,
-    parameter bit          UNPACK = 1'b1
+    parameter bit          UNPACK = 1'b1,
+    parameter bit          TILES = 1'b0
 ) (
     input  wire         clk_74a,
     input  wire         clk,            // 96 MHz
@@ -42,7 +43,7 @@ wire [AW:1] ldr_rd_addr;
 
 pocket_rom_loader #(.SDR_AW(AW)
 `ifndef OLD_LOADER
-    , .UNPACK(UNPACK)
+    , .UNPACK(UNPACK), .TILES(TILES)
 `endif
 ) u_loader (
     .clk_74a(clk_74a), .bridge_wr(bridge_wr), .bridge_endian_little(1'b0),

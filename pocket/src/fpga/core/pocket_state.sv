@@ -27,7 +27,9 @@
 
 `default_nettype none
 
-module pocket_state (
+module pocket_state #(
+    parameter [31:0] SIZE = 32'h0005_0000   // the file, bytes
+) (
     input  wire        clk_74a,
     input  wire        clk,                 // clk_cpu, 32 MHz: the board's window
 
@@ -71,8 +73,8 @@ module pocket_state (
     output wire        abort_rst            // a short file: the board and its engine reset (2 ms)
 );
 
-localparam [16:0] PAIRS  = 17'h14000;       // the file, 0x50000 bytes, in the bridge's words
-localparam [17:0] LAST   = 18'h27FFF;       // its last word
+localparam [16:0] PAIRS  = SIZE[18:2];      // the file in the bridge's words
+localparam [17:0] LAST   = SIZE[18:1] - 18'd1;   // its last word
 localparam [27:0] CLK_2S = 28'd64000000;
 localparam [27:0] CLK_5S = 28'd160000000;
 localparam [4:0]  WORD   = 5'd12;           // a word every 13 clocks

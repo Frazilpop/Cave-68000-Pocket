@@ -39,6 +39,8 @@ module pocket_volume (
         4'd4:    balanced = 12'd646;    // Uo Poko               -4.0
         4'd5:    balanced = 12'd646;    // Guwange               -4.0
         4'd6:    balanced = 12'd408;    // Gaia, Thunder Heroes  -8.0
+        4'd7:    balanced = 12'd343;    // Power Instinct 2      -9.5
+        4'd8:    balanced = 12'd306;    // Gogetsuji Legends    -10.5
         4'd9:    balanced = 12'd485;    // Air Gallet            -6.5
         4'd10:   balanced = 12'd513;    // Sailor Moon           -6.0
         default: balanced = 12'd646;

@@ -15,6 +15,10 @@
 // then the file's length read back through the controller. APF's words come
 // about 75 clocks of clk_74a apart, with some jitter.
 //
+// Built with --tiles (Power Instinct 2's and Gogetsuji Legends'), each word is
+// to be written and snooped once, in the file's order, at its place in the
+// tile, and the sum is the file's own.
+//
 // The last line, "trace", is a hash of the loader's outputs on every clock:
 // the plain build (--plain) and the 1.2.1 loader (OLD=1 LOADER=...) on the
 // same files must print the same one.
@@ -23,6 +27,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+
+// where the loader puts the file's word w
+static size_t place(size_t w) {
+    if (!TILES || w < 0x11a0080 / 2) return w;
+    auto b = [&](int k) { return w >> (k - 1) & 1; };   // the byte address's bit k
+    return (w & ~(size_t)63) | b(2) << 5 | b(4) << 4 | b(6) << 3 | b(1) << 2 | b(3) << 1 | b(5);
+}
 
 static std::vector<uint8_t> load(const char* p) {
     FILE* f = fopen(p, "rb");
@@ -68,10 +79,10 @@ int main(int argc, char** argv) {
             wr_q = t->wr_req;
             if (t->dl_wr) {
                 size_t w = t->dl_addr;
-                if (w != next || w >= words || t->dl_data != word(*want, w)) {
+                if (next >= words || w != place(next) || t->dl_data != word(*want, w)) {
                     if (bad_dl++ < 8) fprintf(stderr, "    snoop %07zx = %04x (word %zu expected next)\n", 2 * w, t->dl_data, next);
                 }
-                next = w + 1;
+                next++;
                 sum = (sum << 1 | sum >> 31) + t->dl_data;
             }
             if (first && t->rom_loaded && next < words) early = true;
@@ -120,7 +131,7 @@ int main(int argc, char** argv) {
                     fprintf(stderr, "    SDRAM %07zx = %02x, not %02x\n", 2 * w + b, (uint8_t)(d >> 8 * b), exp[2 * w + b]);
         }
         uint32_t ws = 0;
-        for (size_t w = 0; w < words; w++) ws = (ws << 1 | ws >> 31) + word(exp, w);
+        for (size_t w = 0; w < words; w++) ws = (ws << 1 | ws >> 31) + word(exp, place(w));
         bool ok = sum == ws && snooped == words && !bad_dl && wr_n == words && !diff && loaded && !early
                   && !t->overflow && !t->violations;
         printf("%s %s: %zu words written of %zu, %zu snooped, %zu snooped wrong or out of order, %zu bytes of SDRAM not %s's, "

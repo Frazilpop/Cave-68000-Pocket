@@ -39,8 +39,9 @@
 //    slot" word, the slot in bits 15:13 and function 0 in bits 2:0. It takes
 //    effect the next frame; sent every line, it simply stays set.
 //
-//      0  320 x 240 as the board draws it: Uo Poko and Sailor Moon, and the
-//         vertical games at Tate (left)
+//      0  320 x 240 as the board draws it: Uo Poko, Sailor Moon, Power
+//         Instinct 2 and Gogetsuji Legends, and the vertical games at Tate
+//         (left)
 //      1  the same turned to stand upright: the vertical games
 //      2  320 x 224: Gaia Crusaders and Thunder Heroes
 //      3  slot 0 turned half round: the vertical games at Tate (right)
@@ -48,8 +49,8 @@
 //      5  322 x 241, slot 2's in it
 //
 // 4. Underscan, for CRTs (Core Settings, `underscan`), for the wide games
-//    only: Uo Poko, Gaia Crusaders, Thunder Heroes and Sailor Moon (game ids
-//    4, 6 and 10). Through the Analogue DAC the Pocket builds the CRT's
+//    only: Uo Poko, Gaia Crusaders, Thunder Heroes, Power Instinct 2,
+//    Gogetsuji Legends and Sailor Moon (game ids 4, 6, 7, 8 and 10). Through the Analogue DAC the Pocket builds the CRT's
 //    raster itself and fills it with the frame DE carries, so a television's
 //    overscan hides what a game draws near the frame's edges. What the
 //    Pocket does with a larger frame was found on a CRT (Dec 2026): up to
@@ -98,7 +99,7 @@ module pocket_video (
 
     // ------------------------------------------------------------ 28 MHz
     wire       short_g = (game == 4'd6);                             // 224 lines
-    wire       wide_g  = short_g || (game == 4'd4) || (game == 4'd10);
+    wire       wide_g  = short_g || (game == 4'd4) || (game == 4'd7) || (game == 4'd8) || (game == 4'd10);
 
     // hx: this dot's place in the line, 0 = the picture's first dot.
     // vy: this line's place in the frame, 0 = the picture's first line.
