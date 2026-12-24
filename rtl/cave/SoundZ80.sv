@@ -60,6 +60,22 @@
 // byte is back (CaveSoundRomReadFreezer answers only the address it is
 // shown).
 //
+// PWR: Power Instinct 2's and Gogetsuji Legends' board (cave.cpp's pwrinst2
+// machine), the same Z80, latch, FIFO and timekeeping round other chips: a
+// YM2203 at 4 MHz (rtl/cave/YM2203.sv) and two OKIs at 3 MHz behind an
+// NMK112. Its map:
+//   0000-7fff  the ROM's first 32 KB, on chip
+//   8000-bfff  a 16 KB bank of the ROM's 8 (port 80)
+//   e000-ffff  8 KB of RAM
+// and its ports:
+//   00 OKI 0   08 OKI 1           10-17 w  the NMK112
+//   40/41 the YM2203              50 w  a reply (51 w: nothing)
+//   60/70 r  the latch, high/low  80 w  the bank (& 7)
+// The mix: the YM2203's FM at 0.80 and each of its SSG's voices at 0.40,
+// OKI 0 at 0.80 and OKI 1 at 1.0. The SSG steps at 500 kHz, so what is taken
+// at 88,200 Hz is its average over the 362 clocks after the last strobe. The
+// image has OKI 0's 4 MB at 0x20000 and OKI 1's at 0x420000.
+//
 // Save states (rtl/top/cave68000_state.sv). With io_ss_park up, io_ss_quiet
 // says the clock has come where all of it can stop at once: the Z80 at an
 // instruction boundary – the opcode fetch's T2, nothing being acknowledged
@@ -70,10 +86,10 @@
 // (io_pause, and io_ss_hold for the output strobe) the board owns the state
 // (io_ss_own), a 16-bit word at a time at io_ss_addr, the state file's word
 // address:
-//   0200-03ff  the OKIs (SoundOki's port)    0400-05ff  the YM2151's
+//   0200-03ff  the OKIs (SoundOki's port)    0400-05ff  the YM2151's (YM2203's)
 //   0600-060f  the Z80's registers (tv80_core's port; 3, the PC, and 4, the
 //              interrupt word, are kept here and put back with it)
-//   0610-061c  this board's words (the list at ssQ)
+//   0610-061f  this board's words (the list at io_ss_q)
 //   0620-063f  the reply FIFO, a byte a word
 //   2000-2fff  the 8 KB of RAM, two bytes a word, the even one high
 // io_ss_zgo then puts the Z80 back at its boundary, the same way after a
@@ -88,6 +104,7 @@
 module SoundZ80 #(
   parameter integer SETS_LOG2 = 7,      // the cache: two ways of 2^SETS_LOG2 8-byte lines
   parameter integer LAG0 = 8,           // the Z80 starts LAG0 - 3 clocks ahead of the chips
+  parameter integer PWR = 0,            // Power Instinct 2's board (below)
   parameter integer SYNC = 16           // the sound board's time this many clocks behind the board's
 ) (
   input  wire        clock,             // clk_cpu, 32 MHz
@@ -95,10 +112,10 @@ module SoundZ80 #(
   input  wire        io_pause,          // the board paused: everything stands still
   input  wire        io_flush,          // a save state's settle point: the line cache emptied (once no fill runs)
 
-  // the ROM's first 16 KB, as the image is loaded
+  // the ROM's first 16 KB (PWR: 32), as the image is loaded
   input  wire        io_load_clock,
   input  wire        io_load_wr,
-  input  wire [12:0] io_load_addr,      // word address in the Z80's ROM
+  input  wire [13:0] io_load_addr,      // word address in the Z80's ROM (13 bits, not PWR)
   input  wire [15:0] io_load_data,      // [7:0] the even byte, as the SDRAM holds the image
 
   // the 68000's side
@@ -134,6 +151,7 @@ module SoundZ80 #(
   output wire        dbg_ym_sample,
   output wire signed [15:0] dbg_ym_left,
   output wire signed [15:0] dbg_ym_right,
+  output wire [15:0] dbg_ssg,           // (PWR) the YM2203's SSG; its FM is dbg_ym_left
   output wire        dbg_oki_sv0,
   output wire        dbg_oki_sv1,
   output wire signed [19:0] dbg_oki_s0,
@@ -287,14 +305,26 @@ module SoundZ80 #(
   wire ioWr    = act && isIo && isWrite;
   wire [7:0] port = A[7:0];
 
+  // the ports' decode
+  wire        pBank  = port == (PWR != 0 ? 8'h80 : 8'h00);
+  wire        pReply = port == (PWR != 0 ? 8'h50 : 8'h10);
+  wire        pLatLo = port == (PWR != 0 ? 8'h70 : 8'h30);
+  wire        pLatHi = port == (PWR != 0 ? 8'h60 : 8'h40);
+  wire        pYm    = port[7:1] == (PWR != 0 ? 7'h20 : 7'h28);
+  wire        pOki0  = port == (PWR != 0 ? 8'h00 : 8'h60);
+  wire        pOki1  = port == (PWR != 0 ? 8'h08 : 8'h80);
+  wire        pPage  = PWR != 0 ? port[7:3] == 5'b00010 : port == 8'h70 || port == 8'hc0;
+  wire [2:0]  pageNo = PWR != 0 ? port[2:0] : {port[7], 2'b00};
+
   // ----------------------------------------------------------- the memories
-  // The fixed 16 KB, written on the loader's clock
-  reg  [15:0] fixedRom [0:8191];
+  // The fixed 16 KB (32), written on the loader's clock
+  localparam integer FW = PWR != 0 ? 14 : 13;
+  reg  [15:0] fixedRom [0:(1<<FW)-1];
   reg  [15:0] fixedQ;
   always @(posedge io_load_clock)
-    if (io_load_wr) fixedRom[io_load_addr] <= io_load_data;
+    if (io_load_wr) fixedRom[io_load_addr[FW-1:0]] <= io_load_data;
   always @(posedge clock)
-    fixedQ <= fixedRom[A[13:1]];
+    fixedQ <= fixedRom[A[FW:1]];
 
   // the 8 KB of RAM, its even and odd bytes apart (a save state's word is
   // one of each)
@@ -304,7 +334,8 @@ module SoundZ80 #(
   wire        own;                      // the save state's, not feeding
   wire        ssRam = io_ss_addr[13:12] == 2'b10;
   wire [11:0] ramA  = own ? io_ss_addr[11:0] : A[12:1];
-  wire        ramWr = memWr && A[15:14] == 2'b11;
+  wire        inRam = A[15:14] == 2'b11 && (PWR == 0 || A[13]);
+  wire        ramWr = memWr && inRam;
   always @(posedge clock) begin
     if (own ? io_ss_we && ssRam : ramWr && !A[0])
       ramE[ramA] <= own ? io_ss_d[15:8] : dout;
@@ -314,10 +345,13 @@ module SoundZ80 #(
     ramOQ <= ramO[ramA];
   end
 
+  localparam [1:0] R_FIXED = 2'd0, R_WINDOW = 2'd1, R_NONE = 2'd2, R_RAM = 2'd3;
+  wire        inFixed  = PWR != 0 ? !A[15] : A[15:14] == 2'b00;
+  wire        inWindow = A[15:14] == (PWR != 0 ? 2'b10 : 2'b01);
   reg  [1:0]  regionQ;
   reg         byteQ;
   always @(posedge clock) begin
-    regionQ <= A[15:14];
+    regionQ <= inFixed ? R_FIXED : inWindow ? R_WINDOW : inRam ? R_RAM : R_NONE;
     byteQ <= A[0];
   end
   wire [7:0]  ramQ = byteQ ? ramOQ : ramEQ;
@@ -346,7 +380,6 @@ module SoundZ80 #(
   wire zHit1 = tag1[zSet] == {1'b1, zTag};
   wire zHit  = zHit0 || zHit1;
   wire nHit  = tag0[nSet] == {1'b1, nTag} || tag1[nSet] == {1'b1, nTag};
-  wire inWindow = A[15:14] == 2'b01;
 
   // the line fill: 8 byte reads on the port
   reg         filling, fillDemand, fillPending;
@@ -522,7 +555,7 @@ module SoundZ80 #(
   reg  [7:0]  fifo [0:31];
   reg  [4:0]  wptr, rptr;
   reg         empty;
-  wire        push = ioWr && port == 8'h10;
+  wire        push = ioWr && pReply;
   wire        pushOk = push && (empty || wptr != rptr);
   wire        pop = io_reply_rd && !empty;
   wire [4:0]  rptrNext = rptr + {4'd0, pop};
@@ -557,7 +590,7 @@ module SoundZ80 #(
       empty <= 1'b1;
       bank <= 5'd0;
     end else begin
-      if (ioRd && (port == 8'h30 || port == 8'h40))
+      if (ioRd && (pLatLo || pLatHi))
         nmiPending <= 1'b0;
       // MAME runs the Z80 up to the command's time rounded down to the
       // Z80's own cycle (its scheduler counts whole cycles), then writes the
@@ -572,8 +605,8 @@ module SoundZ80 #(
         wptr <= wptr + 5'd1;
       rptr <= rptrNext;
       empty <= pushOk ? 1'b0 : pop ? (rptrNext == wptr) : empty;
-      if (ioWr && port == 8'h00)
-        bank <= dout[4:0];
+      if (ioWr && pBank)
+        bank <= PWR != 0 ? {2'b00, dout[2:0]} : dout[4:0];
       if (ssWordW)
         case (ssWord)
           4'd1: begin bank <= io_ss_d[15:11]; nmiPending <= io_ss_d[10]; empty <= io_ss_d[9]; wptr <= io_ss_d[8:4]; end
@@ -604,55 +637,87 @@ module SoundZ80 #(
   wire        ymQuiet, okiQuiet;
   wire [15:0] ymSsQ, okiSsQ;
   assign intAhead = ymIrq || soonA || soonB;
-  YM2151 #(.TSCALE (2)) ym2151 (
-    .clock      (clock),
-    .reset      (sreset),
-    .cen        (phiM),
-    .cen_t      (ce8),
-    .io_wr      (ioWr && port[7:1] == 7'h28),
-    .io_a0      (A[0]),
-    .io_din     (dout),
-    .io_dout    (ymDout),
-    .io_irq     (ymIrq),
-    .io_sample  (ymSample),
-    .io_left    (ymLeft),
-    .io_right   (ymRight),
-    .io_ct      (),
-    .io_tmr_a_arm (tmrArmA),
-    .io_tmr_a_cnt (tmrCntA),
-    .io_tmr_b_arm (tmrArmB),
-    .io_tmr_b_cnt (tmrCntB),
-    .io_overrun (ymOverrun),
-    .io_ss_quiet (ymQuiet),
-    .io_ss_own  (own),
-    .io_ss_addr (io_ss_addr[8:0]),
-    .io_ss_we   (own && io_ss_we && io_ss_addr[13:9] == 5'd2),
-    .io_ss_d    (io_ss_d),
-    .io_ss_q    (ymSsQ)
-  );
+  wire        [15:0] ssg;
+  generate if (PWR != 0) begin : opn
+    YM2203 #(.TSCALE (2)) ym2203 (
+      .clock      (clock),
+      .reset      (sreset),
+      .cen        (phiM),
+      .cen_t      (ce8),
+      .io_wr      (ioWr && pYm),
+      .io_a0      (A[0]),
+      .io_din     (dout),
+      .io_dout    (ymDout),
+      .io_irq     (ymIrq),
+      .io_sample  (ymSample),
+      .io_fm      (ymLeft),
+      .io_ssg     (ssg),
+      .io_tmr_a_arm (tmrArmA),
+      .io_tmr_a_cnt (tmrCntA),
+      .io_tmr_b_arm (tmrArmB),
+      .io_tmr_b_cnt (tmrCntB),
+      .io_overrun (ymOverrun),
+      .io_ss_quiet (ymQuiet),
+      .io_ss_own  (own),
+      .io_ss_addr (io_ss_addr[8:0]),
+      .io_ss_we   (own && io_ss_we && io_ss_addr[13:9] == 5'd2),
+      .io_ss_d    (io_ss_d),
+      .io_ss_q    (ymSsQ)
+    );
+    assign ymRight = 16'sd0;
+  end else begin : opm
+    YM2151 #(.TSCALE (2)) ym2151 (
+      .clock      (clock),
+      .reset      (sreset),
+      .cen        (phiM),
+      .cen_t      (ce8),
+      .io_wr      (ioWr && pYm),
+      .io_a0      (A[0]),
+      .io_din     (dout),
+      .io_dout    (ymDout),
+      .io_irq     (ymIrq),
+      .io_sample  (ymSample),
+      .io_left    (ymLeft),
+      .io_right   (ymRight),
+      .io_ct      (),
+      .io_tmr_a_arm (tmrArmA),
+      .io_tmr_a_cnt (tmrCntA),
+      .io_tmr_b_arm (tmrArmB),
+      .io_tmr_b_cnt (tmrCntB),
+      .io_overrun (ymOverrun),
+      .io_ss_quiet (ymQuiet),
+      .io_ss_own  (own),
+      .io_ss_addr (io_ss_addr[8:0]),
+      .io_ss_we   (own && io_ss_we && io_ss_addr[13:9] == 5'd2),
+      .io_ss_d    (io_ss_d),
+      .io_ss_q    (ymSsQ)
+    );
+    assign ssg = 16'd0;
+  end endgenerate
 
   wire [7:0]  okiDout0, okiDout1;
   wire        okiSv0, okiSv1, okiOverrun;
   wire signed [19:0] okiS0, okiS1;
   SoundOki #(
-    .RATE_NUM  (1),
-    .RATE_DEN  (2000),
+    .RATE_NUM  (PWR != 0 ? 18181 : 1),
+    .RATE_DEN  (PWR != 0 ? 32000000 : 2000),
     .BOTH      (1),
-    .PAGED     (1),
-    .OKI0_BASE (25'h080000),
-    .OKI1_BASE (25'h280000)
+    .PAGED     (PWR == 0),
+    .LIKE1     (PWR),
+    .OKI0_BASE (PWR != 0 ? 25'h020000 : 25'h080000),
+    .OKI1_BASE (PWR != 0 ? 25'h420000 : 25'h280000)
   ) oki (
     .clock             (clock),
     .reset             (sreset),
     .io_pause          (io_pause),
-    .io_oki_0_wr       (ioWr && port == 8'h60),
+    .io_oki_0_wr       (ioWr && pOki0),
     .io_oki_0_din      (dout),
     .io_oki_0_dout     (okiDout0),
-    .io_oki_1_wr       (ioWr && port == 8'h80),
+    .io_oki_1_wr       (ioWr && pOki1),
     .io_oki_1_din      (dout),
     .io_oki_1_dout     (okiDout1),
-    .io_nmk_wr         (ioWr && (port == 8'h70 || port == 8'hc0)),
-    .io_nmk_addr       ({port[7], 2'b00}),
+    .io_nmk_wr         (ioWr && pPage),
+    .io_nmk_addr       (pageNo),
     .io_nmk_din        (dout),
     .io_rom_rd         (okiRd),
     .io_rom_addr       (okiAddr),
@@ -679,6 +744,7 @@ module SoundZ80 #(
   assign dbg_ym_sample = ymSample;
   assign dbg_ym_left   = ymLeft;
   assign dbg_ym_right  = ymRight;
+  assign dbg_ssg       = ssg;
   assign dbg_oki_sv0   = okiSv0;
   assign dbg_oki_sv1   = okiSv1;
   assign dbg_oki_s0    = okiS0;
@@ -687,14 +753,12 @@ module SoundZ80 #(
   // ------------------------------------------------- what the Z80 reads
   reg  [7:0] ioIn, ioQ;
   always @* begin
-    case (port)
-      8'h30:          ioIn = latch[7:0];
-      8'h40:          ioIn = latch[15:8];
-      8'h50, 8'h51:   ioIn = ymDout;
-      8'h60:          ioIn = okiDout0;
-      8'h80:          ioIn = okiDout1;
-      default:        ioIn = 8'h00;     // 20 and the ports not read
-    endcase
+    ioIn = 8'h00;                       // 20 and the ports not read
+    if (pLatLo)     ioIn = latch[7:0];
+    else if (pLatHi) ioIn = latch[15:8];
+    else if (pYm)   ioIn = ymDout;
+    else if (pOki0) ioIn = okiDout0;
+    else if (pOki1) ioIn = okiDout1;
   end
   always @(posedge clock)
     if (ioRd)
@@ -709,10 +773,10 @@ module SoundZ80 #(
       di = ioQ;
     else
       case (regionQ)
-        2'b00:   di = byteQ ? fixedQ[15:8] : fixedQ[7:0];
-        2'b01:   di = lineQ;
-        2'b11:   di = ramQ;
-        default: di = 8'h00;
+        R_FIXED:  di = byteQ ? fixedQ[15:8] : fixedQ[7:0];
+        R_WINDOW: di = lineQ;
+        R_RAM:    di = ramQ;
+        default:  di = 8'h00;
       endcase
   end
 
@@ -723,13 +787,21 @@ module SoundZ80 #(
       diReg <= di;
 
   // ----------------------------------------------------------------- the mix
-  // 0.30 (L + R) as 19,661 / 65,536, and half each OKI's sum
+  // 0.30 (L + R) as 19,661 / 65,536, and half each OKI's sum; PWR: the FM
+  // (in ymL) at 0.80, 52,429 / 65,536, OKI 0's sum at 0.40, 205 / 512, half
+  // OKI 1's, and 0.40 of the SSG's average, its 362 clocks' sum x 1,159 / 2^20
   reg  signed [15:0] ymL, ymR;
   reg  signed [19:0] oki0, oki1;
   wire signed [16:0] ymSum  = {ymL[15], ymL} + {ymR[15], ymR};
-  wire signed [32:0] ymProd = ymSum * 33'sd19661;
+  wire signed [32:0] ymProd = ymSum * (PWR != 0 ? 33'sd52429 : 33'sd19661);
+  wire signed [28:0] okiProd = oki0 * 29'sd205;
+  wire signed [20:0] okiPart = PWR != 0 ? 21'($signed(okiProd[28:9])) : $signed({{2{oki0[19]}}, oki0[19:1]});
+  reg  [24:0] ssgAcc;
+  reg  [8:0]  ssgCnt;
+  wire [36:0] ssgProd = ssgAcc * 37'd1159;
+  wire [15:0] ssgPart = PWR != 0 ? ssgProd[35:20] : 16'd0;
   wire signed [21:0] mix = $signed(ymProd[32:16]) +
-                           $signed({{2{oki0[19]}}, oki0[19:1]}) +
+                           okiPart + $signed({6'd0, ssgPart}) +
                            $signed({{2{oki1[19]}}, oki1[19:1]});
   wire [15:0] mixClamped;               // times the gain (exactly 1.0 at MAME's levels)
   CaveSoundGain #(.W (22)) gainOut (.x (mix), .gain (io_gain), .y (mixClamped));
@@ -742,6 +814,7 @@ module SoundZ80 #(
     io_overrun <= 1'b0;
     if (sreset) begin
       ymL <= 16'sd0;  ymR <= 16'sd0;
+      ssgAcc <= 25'd0; ssgCnt <= 9'd0;
       oki0 <= 20'sd0; oki1 <= 20'sd0;
       outAcc <= 20'd0;
       io_audio <= 16'h0000;
@@ -758,6 +831,11 @@ module SoundZ80 #(
         if (outNext >= 20'd960000) begin
           io_audio <= mixClamped;
           io_audio_valid <= 1'b1;
+          ssgAcc <= 25'd0;
+          ssgCnt <= 9'd0;
+        end else if (PWR != 0 && ssgCnt != 9'd362) begin
+          ssgAcc <= ssgAcc + {9'd0, ssg};
+          ssgCnt <= ssgCnt + 9'd1;
         end
       end
       if (okiOverrun || ymOverrun)
@@ -773,6 +851,9 @@ module SoundZ80 #(
           4'ha: outAcc[19:16] <= io_ss_d[3:0];
           4'hb: outAcc[15:0]  <= io_ss_d;
           4'hc: io_audio <= io_ss_d;
+          4'hd: ssgAcc[24:16] <= io_ss_d[8:0];
+          4'he: ssgAcc[15:0]  <= io_ss_d;
+          4'hf: ssgCnt <= io_ss_d[8:0];
           default: ;
         endcase
     end
@@ -804,6 +885,9 @@ module SoundZ80 #(
         4'ha: io_ss_q = {12'd0, outAcc[19:16]};
         4'hb: io_ss_q = outAcc[15:0];
         4'hc: io_ss_q = io_audio;
+        4'hd: io_ss_q = {7'd0, ssgAcc[24:16]};
+        4'he: io_ss_q = ssgAcc[15:0];
+        4'hf: io_ss_q = {7'd0, ssgCnt};
         default: ;
       endcase
   end

@@ -54,6 +54,11 @@ status, its writes to 70 and c0 their banks (oki_bank_w: the low nibble the
 both chips on 2.112 MHz / 132, 16,000 Hz; their regions the image's oki0 and
 oki1 (0x480080, 0x680080, build_rom.py's layout for games 9 and 10).
 
+--pwr: Power Instinct 2's and Gogetsuji Legends' (cave.cpp's pwrinst2
+machine), the same log's: ports 00 and 08 the chips, 10-17 the NMK112, which
+pages both chips' phrase tables, 64 pages each; both chips on 3 MHz / 165,
+18,181 Hz; their regions at 0x320080 and 0x720080 (games 7 and 8).
+
 Writes --out.0 and --out.1: each chip's samples, little-endian int32, the
 sum over the voices of signal * volume (volume 0x20 = 0 dB; MAME's sample
 is that / 32 / 2048). --wav: the two mixed as cave.cpp routes them (OKI 0 at
@@ -84,6 +89,8 @@ for step in range(49):
 OKI0_BASE, OKI1_BASE = 0x080080, 0x280080       # build_rom.py's donpachi layout
 Z80_RATE = 16000
 Z80_OKI_BASE = (0x480080, 0x680080)             # games 9 and 10
+PWR_RATE = 18181
+PWR_OKI_BASE = (0x320080, 0x720080)             # games 7 and 8
 
 
 class Voice:
@@ -96,12 +103,13 @@ class Voice:
 
 
 class Chip:
-    def __init__(self, idx, rom, banks, z80=False):
+    def __init__(self, idx, rom, banks, z80=False, pwr=False):
         self.idx = idx
         self.rom = rom
         self.banks = banks              # the NMK112's eight registers (shared list)
         self.z80 = z80                  # oki_bank_w: banks[4 * idx] the chip's two nibbles
-        self.rate = Z80_RATE if z80 else RATES[idx]
+        self.pwr = pwr
+        self.rate = PWR_RATE if pwr else Z80_RATE if z80 else RATES[idx]
         self.voices = [Voice() for _ in range(4)]
         self.command = -1
         self.made = 0                   # samples made so far
@@ -115,6 +123,9 @@ class Chip:
             page = (reg >> 4 if addr & 0x20000 else reg) & 15
             return self.rom[Z80_OKI_BASE[self.idx] + (page << 17) + (addr & 0x1ffff)]
         q = addr >> 16
+        if self.pwr:                    # both chips' phrase tables paged by quarter
+            r = (addr >> 8) & 3 if addr < 0x400 else q
+            return self.rom[PWR_OKI_BASE[self.idx] + ((b[4 * self.idx + r] & 63) << 16) + (addr & 0xffff)]
         if self.idx == 0:
             return self.rom[OKI0_BASE + ((b[q] & 31) << 16) + (addr & 0xffff)]
         if addr < 0x400:                # OKI 1's phrase table, paged by quarter
@@ -182,12 +193,14 @@ def main():
                     help="a bank write waits for the chip's next access, as in MAME")
     ap.add_argument("--z80", action="store_true",
                     help="Air Gallet's and Sailor Moon's sound board and its log")
+    ap.add_argument("--pwr", action="store_true",
+                    help="Power Instinct 2's sound board and its log")
     a = ap.parse_args()
 
     rom = open(a.rom, "rb").read()
     banks = [0] * 8
     pending = [0] * 8                   # --lazy-banks: written, not yet seen by each chip
-    chips = [Chip(0, rom, banks, a.z80), Chip(1, rom, banks, a.z80)]
+    chips = [Chip(0, rom, banks, a.z80, a.pwr), Chip(1, rom, banks, a.z80, a.pwr)]
     seen = [list(banks), list(banks)]   # the banks each chip's next update reads
     end_t = 0.0
     ok = bad = 0
@@ -213,6 +226,16 @@ def main():
                 f = [f[0], "N", str(0 if port == 0x70 else 4), f[4]]
             elif port in (0x60, 0x80):
                 f = [f[0], "W" if f[2] == "W" else "S", "0" if port == 0x60 else "1", f[4]]
+            else:
+                continue
+        if a.pwr:
+            if len(f) < 5 or f[1] != "Z":
+                continue
+            port = int(f[3], 16)
+            if 0x10 <= port <= 0x17 and f[2] == "W":
+                f = [f[0], "N", str(port & 7), f[4]]
+            elif port in (0x00, 0x08):
+                f = [f[0], "W" if f[2] == "W" else "S", str(port >> 3), f[4]]
             else:
                 continue
         t, kind = float(f[0]), f[1]

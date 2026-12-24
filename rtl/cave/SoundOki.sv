@@ -54,6 +54,11 @@
 // 20000-3ffff; the chips' regions at OKI0_BASE and OKI1_BASE on the port.
 // SoundZ80 mixes the chips' samples itself; io_audio is not used there.
 //
+// Power Instinct 2's (SoundZ80 again) has them on 3 MHz, pin 7 low, a sample
+// every 165 clocks, which MAME makes 18,181 Hz (RATE_NUM 18181, RATE_DEN
+// 32000000, BOTH), behind an NMK112 that pages OKI 0's phrase table too and
+// gives it 4 MB, pages data & 63 (LIKE1).
+//
 // Save states (rtl/top/cave68000_state.sv): the engine stops the chips
 // where the engine is idle and the queue empty (io_ss_quiet); io_ss_hold
 // (the freeze) holds the output strobe too, which io_pause leaves running.
@@ -73,6 +78,7 @@ module SoundOki #(
   parameter integer RATE_DEN = 2000000,
   parameter integer BOTH = 0,            // OKI 0 on every one of them, not every other
   parameter integer PAGED = 0,           // cave.cpp's oki_bank_w, not the NMK112
+  parameter integer LIKE1 = 0,           // the NMK112's OKI 0 as its OKI 1: 4 MB, the phrase table paged
   parameter [24:0]  OKI0_BASE = 25'h000000,
   parameter [24:0]  OKI1_BASE = 25'h200000
 ) (
@@ -112,10 +118,11 @@ module SoundOki #(
 );
 
   // ----------------------------------------------------------- the rates
-  reg  [20:0] rateAcc;                // OKI 1's samples: RATE_NUM / RATE_DEN
+  localparam integer RW = RATE_DEN > 2000000 ? 25 : 21;
+  reg  [RW-1:0] rateAcc;              // OKI 1's samples: RATE_NUM / RATE_DEN
   reg         okiPhase;               // OKI 0 on every other one (not BOTH)
-  wire [20:0] rateNext = rateAcc + RATE_NUM[20:0];
-  wire        tick1 = !io_pause && rateNext >= RATE_DEN[20:0];
+  wire [RW-1:0] rateNext = rateAcc + RATE_NUM[RW-1:0];
+  wire        tick1 = !io_pause && rateNext >= RATE_DEN[RW-1:0];
   wire        tick0 = tick1 && (BOTH != 0 || okiPhase);
 
   reg  [19:0] outAcc;                 // the output strobe: 2646 / 960,000
@@ -204,10 +211,10 @@ module SoundOki #(
   // the NMK112: the chip's address to the image's
   wire [1:0]  quarter  = readAddr[17:16];
   wire        inTable  = readAddr[17:10] == 8'h00;
-  wire [7:0]  bankReg0 = bank[{1'b0, quarter}];
+  wire [7:0]  bankReg0 = bank[{1'b0, LIKE1 != 0 && inTable ? readAddr[9:8] : quarter}];
   wire [7:0]  bankReg1 = bank[{1'b1, inTable ? readAddr[9:8] : quarter}];
   wire [24:0] nmkAddr  = chip ? (OKI1_BASE + {3'd0, bankReg1[5:0], readAddr[15:0]})
-                              : (OKI0_BASE + {4'd0, bankReg0[4:0], readAddr[15:0]});
+                              : (OKI0_BASE + {3'd0, LIKE1 != 0 && bankReg0[5], bankReg0[4:0], readAddr[15:0]});
   // cave.cpp's oki_bank_w: a nibble a half of the chip's 256 KB
   wire [7:0]  pageReg  = bank[{chip, 2'b00}];
   wire [3:0]  page     = readAddr[17] ? pageReg[7:4] : pageReg[3:0];
@@ -334,7 +341,7 @@ module SoundOki #(
         5'd4:  io_ss_q = {command[0], command[1], commandSet};
         5'd5:  io_ss_q = {busy[0], busy[1], pendingStart[0], pendingStart[1]};
         5'd6:  io_ss_q = {statusCommandSet, okiPhase, 5'd0, qWr, qRd};
-        5'd7:  io_ss_q = {11'd0, rateAcc[20:16]};
+        5'd7:  io_ss_q = 16'(rateAcc[RW-1:16]);
         5'd8:  io_ss_q = rateAcc[15:0];
         5'd9:  io_ss_q = {12'd0, outAcc[19:16]};
         5'd10: io_ss_q = outAcc[15:0];
@@ -355,7 +362,7 @@ module SoundOki #(
     io_sample_valid_1 <= 1'b0;
     io_overrun <= 1'b0;
     if (reset) begin
-      rateAcc <= 21'd0;
+      rateAcc <= {RW{1'b0}};
       okiPhase <= 1'b0;
       outAcc <= 20'd0;
       for (i = 0; i < 8; i = i + 1) begin
@@ -395,7 +402,7 @@ module SoundOki #(
             state <= S_IDLE;
             romPending <= 1'b0;
           end
-          5'd7:  rateAcc[20:16] <= io_ss_d[4:0];
+          5'd7:  rateAcc[RW-1:16] <= io_ss_d[RW-17:0];
           5'd8:  rateAcc[15:0] <= io_ss_d;
           5'd9:  outAcc[19:16] <= io_ss_d[3:0];
           5'd10: outAcc[15:0] <= io_ss_d;
@@ -409,7 +416,7 @@ module SoundOki #(
     end else begin
       // ------------------------------------------------------ the rates
       if (!io_pause) begin
-        rateAcc <= tick1 ? rateNext - RATE_DEN[20:0] : rateNext;
+        rateAcc <= tick1 ? rateNext - RATE_DEN[RW-1:0] : rateNext;
         if (tick1)
           okiPhase <= ~okiPhase;
       end

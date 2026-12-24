@@ -10,7 +10,8 @@ sim/z80/tb_z80 --log).
 --kinds picks the lines compared, each kind on its own: Z the Z80's I/O
 ports, M its memory at 4000-ffff (both logs need it), C the 68000's
 accesses at b8006c-b8006f (its writes to b8006c are video registers and are
-left out). For each kind: how many lines are equal in order (direction,
+left out; on Power Instinct 2's board, its replies read at d80000 and
+commands written at e00000). For each kind: how many lines are equal in order (direction,
 address, data) up to the first that differs, that one with the lines
 before it, and how far the equal ones' times are off MAME's, in 32 MHz
 clocks.

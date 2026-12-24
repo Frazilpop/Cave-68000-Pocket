@@ -23,7 +23,7 @@
 // SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 // Cave 68000 for Analogue Pocket: TV80 from hutch31/tv80 (66a131c), kept
-// here for two changes, both to what MAME's Z80 (0.289) and a Z80 do:
+// here for these changes, the first three to what MAME's Z80 (0.289) and a Z80 do:
 //   * the power-on registers z80_device::device_start gives: A, A', F' and
 //     SP 0, F with Z set (F 40, which Sailor Moon's sound program pushes
 //     before it first sets a flag), in place of TV80's FF and FFFF;
@@ -31,6 +31,9 @@
 //     the two pushes of 3 – where TV80 took 15: the interrupt acknowledge's
 //     two wait states (Auto_Wait, here for IntCycle only) and pushes of 4
 //     (tv80_mcode.v);
+//   * an NMI that comes while an interrupt is being acknowledged waits for the
+//     handler's first instruction, where TV80 took it straight after the
+//     acknowledge;
 //   * a save state's port (ss_*): the registers read and written a 16-bit
 //     word at a time while the core stands (no cen) – 0 AF, 1 AF', 2 SP,
 //     3 PC (read only), 4 {I, the EXX bank, IFF1, IFF2, IM, HALT, the NMI's
@@ -1347,7 +1350,7 @@ module tv80_core (/*AUTOARG*/
                               mcycle <= `TV80DELAY 7'b0000001;
                               IntCycle <= `TV80DELAY 1'b0;
                               NMICycle <= `TV80DELAY 1'b0;
-                              if (NMI_s == 1'b1 && Prefix == 2'b00 && !ss_noint ) 
+                              if (NMI_s == 1'b1 && Prefix == 2'b00 && !IntCycle && !ss_noint ) 
                                 begin
                                   NMICycle <= `TV80DELAY 1'b1;
                                   IntE_FF1 <= `TV80DELAY 1'b0;

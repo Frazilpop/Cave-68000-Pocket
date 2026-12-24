@@ -13,7 +13,7 @@
 --     <machine time, s> Z <R|W> <port:02x> <data:02x>    Z80 I/O
 --     <machine time, s> M <R|W> <addr:04x> <data:02x>    Z80 memory, 4000-ffff
 --                                                        (Z80_MEM=1 only)
---     <machine time, s> C <R|W> <addr:06x> <data:04x>    68000 at b8006c-b8006f
+--     <machine time, s> C <R|W> <addr:06x> <data:04x>    68000 at the latch (b8006c-b8006f)
 --     # frame N <machine time, s>                        MAME's frame notifier
 -- The time is the accessing CPU's own (the scheduler's time inside a tap is
 -- the executing CPU's local time). The two CPUs run in turns, so a Z line
@@ -22,6 +22,11 @@
 -- cave.cpp's sailormn_sound_portmap: 00 ROM bank, 10 reply to the 68000
 -- (a 32-entry FIFO), 20 flags (reads 0), 30/40 the latch's low/high byte,
 -- 50/51 YM2151, 60 OKI 0, 70 OKI 0's two banks, 80 OKI 1, c0 OKI 1's banks.
+--
+-- Power Instinct 2 and Gogetsuji Legends (pwrinst2_sound_portmap): 00/08 the
+-- two OKIs (read too), 10-17 the NMK112, 40/41 the YM2203, 50 the reply, 51
+-- not used, 60/70 the latch's high/low byte, 80 ROM bank; the 68000 reads the
+-- reply at d80000 and writes the latch at e00000 (C lines at those).
 --
 -- Environment:
 --   Z80_OUT      output file (default cave_z80.txt)
@@ -54,6 +59,12 @@ for a, b, name in string.gmatch(os.getenv("PRESS") or "", "(%d+)-(%d+):([^,]+)")
   table.insert(presses, { from = tonumber(a), to = tonumber(b), name = name, field = field })
 end
 
+-- the 68000's side of the latch: where it reads the reply, where it writes
+local CR, CW = { 0xb8006c, 0xb8006f }, { 0xb8006c, 0xb8006f }
+if romname:match("^pwrinst2") or romname:match("^plegends") then
+  CR, CW = { 0xd80000, 0xd80001 }, { 0xe00000, 0xe00001 }
+end
+
 local fh = assert(io.open(OUT, "w"))
 local fmt = string.format
 local frames, lines = 0, 0
@@ -71,10 +82,10 @@ _G.cave_z80_taps = {
   iosp:install_write_tap(0x00, 0xff, "cave_z80_iow", function(offset, data, mask)
     put(fmt("%.12f Z W %02x %02x\n", mach.time:as_double(), offset & 0xff, data & 0xff))
   end),
-  main:install_read_tap(0xb8006c, 0xb8006f, "cave_z80_cr", function(offset, data, mask)
+  main:install_read_tap(CR[1], CR[2], "cave_z80_cr", function(offset, data, mask)
     put(fmt("%.12f C R %06x %04x\n", mach.time:as_double(), offset, data & 0xffff))
   end),
-  main:install_write_tap(0xb8006c, 0xb8006f, "cave_z80_cw", function(offset, data, mask)
+  main:install_write_tap(CW[1], CW[2], "cave_z80_cw", function(offset, data, mask)
     put(fmt("%.12f C W %06x %04x\n", mach.time:as_double(), offset, data & 0xffff))
   end),
 }
