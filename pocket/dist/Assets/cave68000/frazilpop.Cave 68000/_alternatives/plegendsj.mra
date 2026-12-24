@@ -1,0 +1,40 @@
+<misterromdescription>
+	<name>Gouketsuji Gaiden - Saikyou Densetsu (Japan, Ver. 95.06.20)</name>
+	<setname>plegendsj</setname>
+	<year>1995</year>
+	<manufacturer>Atlus</manufacturer>
+	<mameversion>0289</mameversion>
+	<!-- plegendsj.rom, 0x21a0080 bytes; the md5 is the finished file's -->
+	<rom index="0" zip="plegends.zip" md5="31730d9172a75fb47a1c8aaad4e52722">
+		<interleave output="16">
+			<part name="prog.u45" crc="94f53db2" map="01"/>
+			<part name="prog.u44" crc="db0ad756" map="10"/>
+		</interleave>
+		<interleave output="16">
+			<part name="pr12.u2" crc="0e202559" map="01"/>
+			<part name="pr12.u3" crc="54742f21" map="10"/>
+		</interleave>
+		<interleave output="16">
+			<part name="d15.u4" crc="6352cec0" map="01"/>
+			<part name="d17.u5" crc="7af810d8" map="10"/>
+		</interleave>
+		<part repeat="0x80">FF</part>
+		<part name="sound.u3" crc="36f71520"/>
+		<part name="g02.u53" crc="c4bdd9e0"/>
+		<part name="g02.u54" crc="1357d50e"/>
+		<part name="g02.u55" crc="2d102898"/>
+		<part name="g02.u56" crc="9ff50dda"/>
+		<part name="atgs.u78" crc="16710ecb"/>
+		<part name="atgs.u81" crc="cb2aca91"/>
+		<part name="atgs.u89" crc="65f45a0f"/>
+		<part name="text.u82" crc="f57333ea"/>
+		<part name="g02.u61" crc="91e30398"/>
+		<part name="g02.u62" crc="d9455dd7"/>
+		<part name="g02.u63" crc="4d20560b"/>
+		<part name="g02.u64" crc="b17b9b6e"/>
+		<part name="g02.u65" crc="08541878"/>
+		<part name="g02.u66" crc="becf2a36"/>
+		<part name="atgs.u1" crc="aa6f34a9"/>
+		<part name="atgs.u2" crc="553eda27"/>
+	</rom>
+</misterromdescription>

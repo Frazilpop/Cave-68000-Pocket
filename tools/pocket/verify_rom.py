@@ -30,6 +30,11 @@ then compares every region of the .rom image with MAME's:
     shell's loader writes it to SDRAM (build_rom's to_sdram), and one made
     before 1.2.2, which holds the graphics as SDRAM does and is checked as
     it is.
+  * Power Instinct 2 and Gogetsuji Legends – prog is MAME's maincpu and then
+    its user1; the EEPROM, which the sets have none of, all FF; z80 MAME's
+    first 128 KB; a layer whose ROM is half the slice there twice; the
+    sprites MAME's, descrambled, against what the shell's loader writes to
+    SDRAM (build_rom's to_sdram), a word's bytes swapped as ddonpach's.
   * the image must be exactly the regions' total, nothing over.
 
 Exit status 0 only if every set matches.
@@ -51,7 +56,7 @@ import build_rom  # noqa: E402  (the module beside this file)
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LUA = os.path.join(REPO, "tools", "mame_cave_regions.lua")
 MAME_NAME = {"prog": "maincpu", "eeprom": "eeprom", "z80": "audiocpu", "ymz": "ymz", "oki0": "oki1", "oki1": "oki2",
-             "layer0": "layer0", "layer1": "layer1", "layer2": "layer2", "sprites": "sprites0"}
+             "layer0": "layer0", "layer1": "layer1", "layer2": "layer2", "layer3": "layer3", "sprites": "sprites0"}
 
 
 def stage_rompath(setname, index):
@@ -66,6 +71,8 @@ def stage_rompath(setname, index):
     prefer = [setname] + ([spec["parent"]] if spec["parent"] else [])
     for _, ops in spec["regions"].values():
         for op in ops:
+            if op[0] == "C":
+                continue
             files = [(op[1], op[2], op[4])] if op[0] in ("L", "B", "W", "P") else [(op[1][0], op[1][1], op[4]), (op[2][0], op[2][1], op[4])]
             for name, crc, size in files:
                 path = os.path.join(d, name)
@@ -100,7 +107,7 @@ def to_mame_order(setname, rname, data):
         return data
     game = build_rom.SETS[setname]["game"]
     out = bytearray(len(data))
-    if game in (1, 2):                  # ddonpach, donpachi: ROM_LOAD16_WORD_SWAP
+    if game in (1, 2, 7, 8):            # ddonpach, donpachi: ROM_LOAD16_WORD_SWAP; pwrinst2, plegends: to_sdram()
         out[0::2] = data[1::2]
         out[1::2] = data[0::2]
         return bytes(out)
@@ -143,8 +150,12 @@ def verify(setname, romdir, dumpdir):
         return False, [f"  image is {len(img):#x} bytes, expected {total:#x}"]
     ok = True
     lines = []
+    game = build_rom.SETS[setname]["game"]
     sdram = build_rom.to_sdram(setname, img)
-    if sdram is not img:
+    if game in (7, 8):
+        lines.append(f"  checked as the loader writes it to SDRAM")
+        img = sdram
+    elif sdram is not img:
         lines.append(f"  the file with the marker, checked as the loader writes it to SDRAM")
         for rname, base, size in table:
             if rname == "layer2" and img[base + 1:base + size:4] != img[base + 3:base + size:4]:
@@ -154,7 +165,17 @@ def verify(setname, romdir, dumpdir):
     elif build_rom.SETS[setname]["game"] in build_rom.MARK:
         lines.append(f"  a file made before 1.2.2 (no marker), checked as it is")
     for rname, base, size in table:
-        mame = open(os.path.join(dumpdir, f"{MAME_NAME[rname]}.bin"), "rb").read()
+        if game in (7, 8) and rname == "eeprom":
+            mame = b"\xff" * size
+        else:
+            mame = open(os.path.join(dumpdir, f"{MAME_NAME[rname]}.bin"), "rb").read()
+        if game in (7, 8):
+            if rname == "prog":
+                mame += open(os.path.join(dumpdir, "user1.bin"), "rb").read()
+            elif rname == "z80":
+                mame = mame[:size]
+            elif rname in ("layer1", "layer2") and 2 * len(mame) == size:
+                mame += mame
         if rname == "oki1" and len(mame) == 0x300000:
             mame = mame + mame[0x200000:]     # the NMK112's pages 48-63
         mine = to_mame_order(setname, rname, img[base:base + size])

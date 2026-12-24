@@ -18,10 +18,11 @@ NMK112's fold of it (below), where upstream's MRA has 1 MB, so its layers and
 sprites start later and CaveGameConfig's entry for it says where. Air Gallet
 and Sailor Moon (game ids 9 and 10, the Z80 board) had no MRA upstream: their
 images follow the same order with the sound CPU's program after the EEPROM
-(below), and CaveGameConfig's entries for them are this file's. One file per
-set, no gaps, the size the regions add up to. The Pocket loads the file at
+(below), and CaveGameConfig's entries for them are this file's. So are those
+for Power Instinct 2 and Gogetsuji Legends (7 and 8), which share one layout.
+One file per set, no gaps, the size the regions add up to. The Pocket loads the file at
 bridge address 0 and the shell writes byte n to SDRAM byte n (Air Gallet's
-and Sailor Moon's graphics apart, below).
+and Sailor Moon's graphics and Power Instinct 2's sprites apart, below).
 
 Byte order within a region is the MRA's, which is how the board reads it:
   program   MAME's region order – even byte = the 68000 word's high byte
@@ -62,6 +63,20 @@ Byte order within a region is the MRA's, which is how the board reads it:
                       made before 1.2.2 hold the graphics as SDRAM does, with
                       a zero there, and still load as they are. to_sdram()
                       is what the loader makes of either kind
+  Power Instinct 2 and Gogetsuji Legends
+            program   the 2 MB program, then the 1 MB data ROM at 600000
+                      (zeros on Power Instinct 2, as MAME's region is)
+            EEPROM    128 bytes of FF: the sets have none, and the board's
+                      93C46 starts erased
+            z80       the sound CPU's first 128 KB, all its bank register
+                      reaches (Gogetsuji Legends' US ROM is 256 KB)
+            oki0/1    the two OKIs' 4 MB regions as they are
+            layers    the files as they are; Power Instinct 2's 1 MB ones are
+                      there twice, so a tile number past the ROM's end finds
+                      the tile MAME does (it takes it modulo the ROM)
+            sprites   the files as they are, scrambled: the loader moves each
+                      word where MAME's pwrinst2_decrypt_cb would
+                      (decrypt_pwrinst2_sprites())
   sprites   the files as they are – ddonpach's are NOT word-swapped the way
             MAME's ROM_LOAD16_WORD_SWAP leaves its region; esprade's and
             guwange's pairs are byte-interleaved (file A on even bytes, file
@@ -78,9 +93,10 @@ needed), the set's own zip and its parent's are preferred – a zip named
 a directory ZIPDIR/<set>/ of loose files is accepted too. Size and CRC must
 both match; zipfile re-checks the CRC as it decompresses.
 
-No patches: upstream's MRAs patch DoDonPachi's program past its ROM check
-and the EEPROMs to enable the third button; MAME boots the sets as dumped,
-and so does this core.
+No patches but MAME's own: upstream's MRAs patch DoDonPachi's program past
+its ROM check and the EEPROMs to enable the third button; MAME boots the sets
+as dumped, and so does this core. MAME puts one word right in pwrinst2a (one
+of Kurara's moves, init_pwrinst2a), so its image has that word too.
 
 --regions writes OUTDIR/<set>_<region>.bin for every region, in the image's
 byte order, for the Verilator harness.
@@ -100,7 +116,7 @@ import zlib
 # --------------------------------------------------------------------- layout
 # The regions in the image's order. A set without one (gaia and theroes have
 # no EEPROM; uopoko has one layer, feversos two) simply skips it.
-LAYOUT_ORDER = ["prog", "eeprom", "z80", "ymz", "oki0", "oki1", "layer0", "layer1", "layer2", "sprites"]
+LAYOUT_ORDER = ["prog", "eeprom", "z80", "ymz", "oki0", "oki1", "layer0", "layer1", "layer2", "layer3", "sprites"]
 
 # Where upstream's CaveGameConfig expects each region, by game id: checked
 # against the packing when an image is built, so a wrong size cannot pass.
@@ -113,11 +129,14 @@ OFFSETS = {
     6: {"ymz": 0x0100000, "layer0": 0x0d00000, "layer1": 0x1100000, "layer2": 0x1500000, "sprites": 0x1900000},  # gaia
     2: {"eeprom": 0x0080000, "oki0": 0x0080080, "oki1": 0x0280080,                                               # donpachi
         "layer0": 0x0680080, "layer1": 0x0780080, "layer2": 0x0880080, "sprites": 0x08c0080},
+    7: {"eeprom": 0x0300000, "z80": 0x0300080, "oki0": 0x0320080, "oki1": 0x0720080,                          # pwrinst2
+        "layer0": 0x0b20080, "layer1": 0x0d20080, "layer2": 0x0f20080, "layer3": 0x1120080, "sprites": 0x11a0080},
     9: {"eeprom": 0x0400000, "z80": 0x0400080, "oki0": 0x0480080, "oki1": 0x0680080,                          # agallet
         "layer0": 0x0880080, "layer1": 0x0980080, "layer2": 0x0b80080, "sprites": 0x0f80080},
     10: {"eeprom": 0x0400000, "z80": 0x0400080, "oki0": 0x0480080, "oki1": 0x0680080,                         # sailormn
          "layer0": 0x0880080, "layer1": 0x0a80080, "layer2": 0x0c80080, "sprites": 0x2080080},
 }
+OFFSETS[8] = OFFSETS[7]                                                                                       # plegends
 
 # ------------------------------------------------------------------ ROM_START
 # Transcribed from cave.cpp's ROM_START blocks for the nineteen sets (CRCs
@@ -129,6 +148,7 @@ OFFSETS = {
 #   ("P", name, crc, offset, length, src, n)  n bytes of the file from src, as they are
 #   ("I", (nameA, crcA), (nameB, crcB), offset, length_each)
 #                                             byte-interleaved pair: A[k] -> offset + 2k, B[k] -> offset + 2k + 1
+#   ("C", offset, bytes)                      constant bytes, no file's
 #
 # Region: (size, ops).
 
@@ -138,6 +158,7 @@ def B(n, c, o, s): return ("B", n, c, o, s)
 def I(a, b, o, s): return ("I", a, b, o, s)
 def W(n, c, o, s): return ("W", n, c, o, s)
 def P(n, c, o, s, src, k): return ("P", n, c, o, s, src, k)
+def C(o, data): return ("C", o, data)
 
 
 def _prog(even, odd):
@@ -310,6 +331,41 @@ def _sailormn(prog, eeprom):
     }
 
 
+# Power Instinct 2 and Gogetsuji Legends: the Z80 board with a YM2203 in place
+# of the YM2151 and the two OKIs behind an NMK112, four 4bpp layers (the last
+# an 8x8 text layer) and scrambled 4bpp sprites without zoom. Both games' ROMs
+# go into one layout. The pals are MAME's alone, as DonPachi's is.
+def _pwrinst2(prog, z80, text, plegends=False, patch=()):
+    def pair(k, off):
+        return [B(prog[k][0], prog[k][1], off, 0x080000), B(prog[k + 1][0], prog[k + 1][1], off + 1, 0x080000)]
+
+    def twice(n, c):
+        return [L(n, c, 0, 0x100000), L(n, c, 0x100000, 0x100000)]
+    sprites = [L(n, c, k * 0x200000, 0x200000) for k, (n, c) in enumerate((
+        ("g02.u61", 0x91e30398), ("g02.u62", 0xd9455dd7), ("g02.u63", 0x4d20560b),
+        ("g02.u64", 0xb17b9b6e), ("g02.u65", 0x08541878), ("g02.u66", 0xbecf2a36),
+        *((("atgs.u1", 0xaa6f34a9), ("atgs.u2", 0x553eda27)) if plegends else (("g02.u67", 0x52fe2b8b),))))]
+    return {
+        "prog": (0x300000, pair(0, 0) + pair(2, 0x100000)
+                 + ([B("d15.u4", 0x6352cec0, 0x200000, 0x080000), B("d17.u5", 0x7af810d8, 0x200001, 0x080000)]
+                    if plegends else []) + [C(o, d) for o, d in patch]),
+        "eeprom": (0x80, [C(0, b"\xff" * 0x80)]),
+        "z80": (0x020000, [P(z80[0], z80[1], 0, z80[2], 0, 0x020000) if z80[2] > 0x020000 else L(*z80[:2], 0, 0x020000)]),
+        "oki0": (0x400000, [L("g02.u53", 0xc4bdd9e0, 0x000000, 0x200000),
+                            L("g02.u54", 0x1357d50e, 0x200000, 0x200000)]),
+        "oki1": (0x400000, [L("g02.u55", 0x2d102898, 0x000000, 0x200000),
+                            L("g02.u56", 0x9ff50dda, 0x200000, 0x200000)]),
+        "layer0": (0x200000, [L("atgs.u78", 0x16710ecb, 0, 0x200000) if plegends else L("g02.u78", 0x1eca63d2, 0, 0x200000)]),
+        "layer1": (0x200000, [L("atgs.u81", 0xcb2aca91, 0, 0x200000)] if plegends else twice("g02.u81", 0x8a3ff685)),
+        "layer2": (0x200000, [L("atgs.u89", 0x65f45a0f, 0, 0x200000)] if plegends else twice("g02.u89", 0x373e1f73)),
+        "layer3": (0x080000, [L(text[0], text[1], 0, 0x080000)]),
+        "sprites": (0x200000 * len(sprites), sprites),
+        "pal": (0x3ff, [L("peel18cv8p-15.u7", 0xe02b2d2b, 0x000, 0x155),
+                        L("peel18cv8p-15.u21", 0x7ca78400, 0x155, 0x155),
+                        L("peel18cv8p-15.u25", 0x61b414df, 0x2aa, 0x155)]),
+    }
+
+
 # What MAME does to a region at start-up (init_agallet, init_sailormn), by
 # game id: the 6-bit layer's two-bit half unpacked, Sailor Moon's sprites
 # decrypted. The image leaves these to the shell's loader; to_sdram() applies
@@ -351,7 +407,27 @@ def decrypt_sailormn_sprites(src):
     return out
 
 
+def decrypt_pwrinst2_sprites(src):
+    """pwrinst2_decrypt_cb: within each 128-byte tile the words change places
+    (word address bits 5..0 of the result from the source's 1, 3, 5, 0, 2, 4)
+    and each word's bytes swap. MAME's bitswap, its exchange of bits 2 and 1
+    when they are equal and its ^ 7 come to just that. The board reads these
+    sprites as it does ddonpach's, a word's bytes in the other order
+    (to_sdram()), so what is left for the loader is the words' places."""
+    n = len(src)
+    out = bytearray(n)
+    for w in range(64):
+        i = 2 * w
+        j = ((i >> 2) & 1) << 6 | ((i >> 4) & 1) << 5 | ((i >> 6) & 1) << 4 \
+            | ((i >> 1) & 1) << 3 | ((i >> 3) & 1) << 2 | ((i >> 5) & 1) << 1
+        out[j + 1::128] = src[i::128]
+        out[j::128] = src[i + 1::128]
+    return out
+
+
 MAME_INIT = {
+    7: {"sprites": decrypt_pwrinst2_sprites},
+    8: {"sprites": decrypt_pwrinst2_sprites},
     9: {"layer2": unpack_6bpp},
     10: {"layer2": unpack_6bpp, "sprites": decrypt_sailormn_sprites},
 }
@@ -402,8 +478,17 @@ def to_sdram(setname, img):
     """What the shell's loader writes to SDRAM from a set's image: the image
     itself, but for Air Gallet's and Sailor Moon's files with the marker,
     whose graphics are put as MAME leaves them at start-up, in the board's
-    form, and the marker as zero."""
+    form, and the marker as zero, and Power Instinct 2's and Gogetsuji
+    Legends' sprites, which are MAME's with each word's bytes swapped."""
     game = SETS[setname]["game"]
+    if game in (7, 8):
+        out = bytearray(img)
+        for rname, off, size in layout(setname):
+            if rname in MAME_INIT[game]:
+                rgn = MAME_INIT[game][rname](img[off:off + size])
+                rgn[0::2], rgn[1::2] = rgn[1::2], rgn[0::2]
+                out[off:off + size] = rgn
+        return bytes(out)
     if game not in MARK or img[MARK_AT:MARK_AT + 2] != MARK[game].to_bytes(2, "little"):
         return img
     out = bytearray(img)
@@ -461,6 +546,31 @@ SETS = {
     "donpachikr": _set("donpachi", 2, _donpachi(("prgk.u26", 0xbbaf4c8b), ("text.u58", 0x5dba06e7))),
     "donpachihk": _set("donpachi", 2, _donpachi(("37.u29", 0x71f39f30), ("u58.bin", 0x285379ff))),
 }
+
+# Power Instinct 2 (US) – MAME's parent –, its other US program (with the word
+# MAME puts right at 00d46c), the two Gouketsuji Ichizoku 2 (Japan); Gogetsuji
+# Legends (US) – MAME's parent – and Gouketsuji Gaiden (Japan).
+SETS.update({
+    "pwrinst2":   _set(None, 7, _pwrinst2((("g02.u45a", 0xddfff811), ("g02.u44a", 0x5561f620),
+                                           ("g02.u43a", 0xc4fd5d62), ("g02.u42a", 0x56279c1c)),
+                                          ("g02.u3a", 0xebea5e1e, 0x20000), ("g02.82a", 0x4b3567d6))),
+    "pwrinst2a":  _set("pwrinst2", 7, _pwrinst2((("g02.u45", 0x7b33bc43), ("g02.u44", 0x8f6f6637),
+                                                 ("g02.u43", 0x178e3d24), ("g02.u42", 0xa0b4ee99)),
+                                                ("g02.u3a", 0xebea5e1e, 0x20000), ("g02.82a", 0x4b3567d6),
+                                                patch=((0xd46c, b"\xd4\x82"),))),
+    "pwrinst2j":  _set("pwrinst2", 7, _pwrinst2((("g02j.u45", 0x42d0abd7), ("g02j.u44", 0x362b7af3),
+                                                 ("g02j.u43", 0xc94c596b), ("g02j.u42", 0x4f4c8270)),
+                                                ("g02j.u3a", 0xeead01f1, 0x20000), ("g02j.82a", 0x3be86fe1))),
+    "pwrinst2ja": _set("pwrinst2", 7, _pwrinst2((("g02_u45-j.u45", 0x0dc8a37b), ("g02_u44-j.u44", 0x42b35ec5),
+                                                 ("g02_u43-j.u43", 0xc94c596b), ("g02_u42-j.u42", 0x4f4c8270)),
+                                                ("g02_u3-j.u3", 0xeead01f1, 0x20000), ("g02_u82-j.u82", 0x3be86fe1))),
+    "plegends":   _set(None, 8, _pwrinst2((("d12.u45", 0xed8a2e3d), ("d13.u44", 0x25821731),
+                                           ("d14.u2", 0xc2cb1402), ("d16.u3", 0x50a1c63e)),
+                                          ("d19.u3", 0x47598459, 0x40000), ("text.u82", 0xf57333ea), plegends=True)),
+    "plegendsj":  _set("plegends", 8, _pwrinst2((("prog.u45", 0x94f53db2), ("prog.u44", 0xdb0ad756),
+                                                 ("pr12.u2", 0x0e202559), ("pr12.u3", 0x54742f21)),
+                                                ("sound.u3", 0x36f71520, 0x20000), ("text.u82", 0xf57333ea), plegends=True)),
+})
 
 # Air Gallet (Europe) – MAME's parent – and the other regions, then the older
 # program's six; Sailor Moon 95/03/22B (Japan) – MAME's parent – and its
@@ -570,6 +680,11 @@ def build_regions(setname, index, log=print):
         buf = bytearray(size)
         for op in ops:
             kind = op[0]
+            if kind == "C":
+                _, off, data = op
+                buf[off:off + len(data)] = data
+                log(f"    {rname:<8} {off:#09x} C {len(data)} constant bytes")
+                continue
             if kind == "I":
                 _, (na, ca), (nb, cb), off, length = op
                 a, wa = index.read(length, ca, prefer, na)
@@ -619,6 +734,8 @@ def build_regions(setname, index, log=print):
             if form:
                 buf = form(buf)
                 log(f"    {rname:<8} in the board's form ({form.__name__})")
+            elif rname in MAME_INIT.get(spec["game"], {}):
+                log(f"    {rname:<8} as loaded, made MAME's at start-up as it loads")
         out[rname] = bytes(buf)
     return out
 
