@@ -17,10 +17,22 @@
 // board, which checks the first 16 against itself and its ROM and, if they
 // match, stops for the rest (ss_loading). Savestate Load then lets it go. A
 // file whose header does not match leaves the game running, the rest of its
-// words going nowhere, and Savestate Load answers with an error. A file that
-// matched but stopped short of its last word has written part of a state
-// into the board, which can't go on from it: Savestate Load answers with an
-// error and the game starts again (abort_rst: the board and its engine reset).
+// words going nowhere, and Savestate Load answers with an error. Once a header
+// has matched, part of a state is in the board and it can't go on from that:
+// if the file stops short of its last word, or a second file comes over it,
+// or the board can't put it back, Savestate Load answers with an error and
+// the game starts again (abort_rst: the board and its engine reset). So it does
+// when the Pocket gives the file up and sends neither a word nor Savestate
+// Load for 5 s.
+//
+// The board's reset (game_rst): the Pocket's and the menu's Reset Game, but
+// for these. A load holds them off until it has let go and the Pocket's
+// reset has ended: a wake's file comes while the Pocket still holds the core
+// in reset. (A Reset Game under it is lost: the game that asked is gone.) A
+// save holds them off from Savestate Start until the game goes on, and gives
+// a reset asked for meanwhile then: one between the 68000's stop and the
+// read-out's end would be saved over. A reset under way when the save is asked
+// for runs its course first.
 //
 // Words are big-endian in the file. The bridge's words are as data_loader's
 // with bridge_endian_little 0: {first word, second word}.
@@ -53,6 +65,7 @@ module pocket_state #(
     output wire        savestate_load_err,
 
     input  wire        reset_n,             // clk_74a: the Pocket's reset of the core
+    input  wire        host_rst,            // clk: Reset Game
     input  wire        rom_loaded,          // clk: the ROM is in, the board loaded
 
     // the board's state window (clk)
@@ -60,7 +73,6 @@ module pocket_state #(
     output reg         ss_go = 0,
     input  wire  [1:0] ss_status,
     input  wire        ss_loading,
-    input  wire        ss_refused,
     output reg  [17:0] ss_addr = 0,
     output reg         ss_rd = 0,
     input  wire [15:0] ss_do,
@@ -68,9 +80,9 @@ module pocket_state #(
     output reg  [15:0] ss_di = 0,
 
     output wire        pause_lift,          // a save or a load under way: the menu's pause lifted
-    output reg         hold_reset = 0,      // a load under way: the board kept out of the Pocket's reset
     output wire        load_blank,          // the board filling, from the header's match until the load lets go
-    output wire        abort_rst            // a short file: the board and its engine reset (2 ms)
+    output reg         game_rst = 1,        // the board's reset
+    output reg         abort_rst = 0        // the engine's, with it: a load that can't be finished
 );
 
 localparam [16:0] PAIRS  = SIZE[18:2];      // the file in the bridge's words
@@ -78,6 +90,7 @@ localparam [17:0] LAST   = SIZE[18:1] - 18'd1;   // its last word
 localparam [27:0] CLK_2S = 28'd64000000;
 localparam [27:0] CLK_5S = 28'd160000000;
 localparam [4:0]  WORD   = 5'd12;           // a word every 13 clocks
+localparam [16:0] RST    = 17'd64000;       // a reset given here: 2 ms
 
 // ---- the commands, from clk_74a ----
 
@@ -175,12 +188,17 @@ wire [16:0] fetch_a = cur_ok ? cur_a + 1'd1 : 17'd0;
 wire        reading = st == B_READ || st == B_UNWIND;
 
 // the load's file
-reg         ld_last = 0, load_pend = 0, ld_seen = 0;
+reg         ld_last = 0, ld_twice = 0, load_pend = 0, fail = 0;
 reg   [5:0] ld_quiet = 0;
-reg  [15:0] abort_cnt = 0;
+
+// the reset
+reg         hold_load = 0, hold_save = 0, give = 0;
+reg  [16:0] rst_cnt = 0;
+wire        rst_ask = !reset_n_s || host_rst || rst_cnt != 0;
+
+wire        idle_ok = ss_status == 2'd0 || ss_status == 2'd3;   // the game running
 
 assign pause_lift = st != B_IDLE;
-assign abort_rst  = abort_cnt != 0;
 assign load_blank = st == B_LOADING || st == B_LGO || st == B_LRUN;
 
 always @(posedge clk) begin
@@ -197,15 +215,15 @@ always @(posedge clk) begin
     if (~load_s) ack_load <= 0;
 
     tmr <= tmr + 1'd1;
-    if (abort_cnt != 0) abort_cnt <= abort_cnt - 1'd1;
 
     // ---- Savestate Start ----
     if (start_s & ~start_d) begin
         ack_dly_s <= 3'd4;
         start_ok <= 0; start_err <= 0; load_ok <= 0; load_err <= 0;
-        if ((st == B_IDLE && (ss_status == 2'd0 || ss_status == 2'd3)) || (st == B_LRUN && ss_status == 2'd2)) begin
+        if (!abort_rst && ((st == B_IDLE && idle_ok && !ss_loading) || (st == B_LRUN && ss_status == 2'd2))) begin
             start_busy <= 1;
             ss_save <= 1;
+            hold_save <= 1;
             tmr <= 0;
             rd_any <= 0; all_read <= 0; want <= 0; nxt_ok <= 0; cur_ok <= 0;
             st <= B_SEEK;
@@ -217,7 +235,7 @@ always @(posedge clk) begin
     if (load_s & ~load_d) begin
         ack_dly_l <= 3'd4;
         start_ok <= 0; start_err <= 0; load_ok <= 0; load_err <= 0;
-        if (st == B_LOADING) begin
+        if (st == B_LOADING && !fail) begin
             load_busy <= 1;
             load_pend <= 1;
         end
@@ -228,9 +246,14 @@ always @(posedge clk) begin
     if (&ld_quiet == 0) ld_quiet <= ld_quiet + 1'd1;
     if (ld_we) begin
         ld_quiet <= 0;
-        if (ld_w == 0) begin ld_last <= 0; ld_seen <= 1; end
-        if (ld_w <= LAST && (st == B_IDLE ? ld_w < 18'd16 && (ss_status == 2'd0 || ss_status == 2'd3)
-                                          : st == B_LOADING)) begin
+        tmr <= 0;
+        if (st == B_LOADING) begin
+            // (a second file over it would go in with its header unchecked)
+            if (ld_w == 0) ld_twice <= 1;
+        end
+        else if (ld_w == 0) begin ld_last <= 0; ld_twice <= 0; end
+        if (st == B_LOADING ? ld_w <= LAST && ld_w != 0 && !ld_twice
+                            : st == B_IDLE && ld_w < 18'd16 && idle_ok && !abort_rst) begin
             ss_addr <= ld_w;
             ss_di <= ld_d;
             ss_wr <= 1;
@@ -238,12 +261,11 @@ always @(posedge clk) begin
         end
     end
     // the header fitted: the board has stopped for the state
-    if (st == B_IDLE && ss_loading && ld_seen) begin
-        hold_reset <= 1;
-        ld_seen <= 0;
+    if (st == B_IDLE && ss_loading && !abort_rst) begin
+        hold_load <= 1;
+        tmr <= 0;
         st <= B_LOADING;
     end
-    if (ss_refused) ld_seen <= 0;
 
     // ---- the words going out ----
     if (kick) begin
@@ -333,25 +355,17 @@ always @(posedge clk) begin
         if (load_pend && &ld_quiet) begin
             load_pend <= 0;
             tmr <= 0;
-            if (ld_last) begin
+            if (ld_last && !ld_twice) begin
                 ss_go <= 1;
                 st <= B_LGO;
             end
-            else begin
-                // short: part of a state is in the board, so it starts again
-                load_busy <= 0; load_err <= 1;
-                hold_reset <= 0;
-                abort_cnt <= 16'hFFFF;
-                st <= B_IDLE;
-            end
+            else fail <= 1;
         end
+        else if (!load_pend && tmr >= CLK_5S) fail <= 1;
 
     B_LGO:
         if (tmr >= 28'd4) begin
-            if (ss_status == 2'd3) begin
-                load_busy <= 0; load_err <= 1;
-                st <= B_IDLE;
-            end
+            if (ss_status == 2'd3) fail <= 1;
             else if (ss_status != 2'd1) begin
                 load_busy <= 0; load_ok <= 1;
                 st <= B_LRUN;
@@ -364,13 +378,33 @@ always @(posedge clk) begin
     default: ;
     endcase
 
-    if (hold_reset && st == B_IDLE && reset_n_s) hold_reset <= 0;
+    // a load that can't be finished: the game starts again
+    if (fail) begin
+        if (load_busy) begin load_busy <= 0; load_err <= 1; end
+        fail <= 0;
+        load_pend <= 0;
+        hold_load <= 0;
+        abort_rst <= 1;
+        rst_cnt <= RST;
+        st <= B_IDLE;
+    end
+
+    // ---- the board's reset ----
+    if (st == B_IDLE) begin
+        if (~(start_s & ~start_d)) hold_save <= 0;
+        if (reset_n_s && !(ss_loading && !abort_rst)) hold_load <= 0;
+    end
+    if (rst_cnt != 0) rst_cnt <= rst_cnt - 1'd1;
+    if (rst_cnt == 1) abort_rst <= 0;
+    if (hold_save && !game_rst && (host_rst || !reset_n_s)) give <= 1;
+    if (give && !hold_save && !hold_load) begin give <= 0; rst_cnt <= RST; end
+    game_rst <= rst_ask && !hold_load && (!hold_save || game_rst);
 
     // the ROM loading: back to the start
     if (!rom_loaded) begin
         st <= B_IDLE;
-        hold_reset <= 0;
-        ld_last <= 0; load_pend <= 0; ld_seen <= 0;
+        hold_load <= 0; hold_save <= 0; give <= 0; abort_rst <= 0; rst_cnt <= 0; fail <= 0;
+        ld_last <= 0; ld_twice <= 0; load_pend <= 0;
         want <= 0; eng_busy <= 0; nxt_ok <= 0; cur_ok <= 0;
         start_busy <= 0; load_busy <= 0;
     end

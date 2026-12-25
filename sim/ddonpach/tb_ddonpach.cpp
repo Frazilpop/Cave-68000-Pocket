@@ -168,7 +168,8 @@
 //   --resave FILE        (with --state-load) reads the state back before it
 //                        lets go
 //   --save2 K FILE       another save K frames after the let-go (what has
-//                        drifted between two runs, region by region)
+//                        drifted between two runs, region by region);
+//                        through the Pocket's side with --bridge
 //   --after N            run N frames after the let-go (default 300), writing
 //                        after.txt: a line a frame from the let-go, the frame,
 //                        the picture's CRC and the sound's over every clk_cpu
@@ -194,6 +195,18 @@
 //                        let-go), --bridge-short BYTES sends only that much of
 //                        a load's file. Every window word's clocks are timed
 //                        against the engine's 13 and the slowest printed.
+//                        --bridge-before LIST sends these before the load's
+//                        own file, each --bridge-gap frames (3) after the
+//                        last: a path (that file whole: another set's, to be
+//                        refused), short:BYTES (the load's file cut there),
+//                        twice (all of it two times over) or abandon (all of
+//                        it, and no Savestate Load). Each must end in an
+//                        error, and the load after them go as it goes alone.
+//                        --bridge-reset-in N asks for Reset Game N clocks of
+//                        clk_cpu after a save's Savestate Start;
+//                        --bridge-late N the --resave's Savestate Start N
+//                        clocks after the first vblank from the load's ok,
+//                        in the lines before it lets go
 // The --press plan follows the saving run's frames: in the loaded run it is
 // off until the let-go, and then offset by the saving run's let-go frame
 // (FILE.tb). A save prints the frame, line, N, PC and voices playing it froze
@@ -392,7 +405,9 @@ int main(int argc, char** argv) {
     bool bridge = false, br_reset = false, br_menu = false;
     const char* snd_chg_path = nullptr;
     int br_period = 75;
-    long br_short = -1;
+    long br_short = -1, br_reset_in = -1, br_late = -1;
+    int br_gap = 3;
+    std::vector<std::string> br_before;
     struct Press { int from, to, port, bit; };     // port 0 p1, 1 p2, 2 coin, 3 start, 4 service, 5 pause, 6 key1, 7 key2
     int rapid_set = 0, volume_set = 1, gain_set = 1024;
     bool inputs_log = false, use_keys = false;
@@ -489,6 +504,16 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--bridge-reset"))                br_reset = true;
         else if (!strcmp(argv[i], "--bridge-menu"))                 br_menu = true;
         else if (!strcmp(argv[i], "--bridge-short") && i + 1 < argc) br_short = atol(argv[++i]);
+        else if (!strcmp(argv[i], "--bridge-gap") && i + 1 < argc)  br_gap = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--bridge-reset-in") && i + 1 < argc) br_reset_in = atol(argv[++i]);
+        else if (!strcmp(argv[i], "--bridge-late") && i + 1 < argc) br_late = atol(argv[++i]);
+        else if (!strcmp(argv[i], "--bridge-before") && i + 1 < argc) {
+            std::string l = argv[++i];
+            for (size_t a = 0, b; a < l.size(); a = b + 1) {
+                b = std::min(l.find(',', a), l.size());
+                if (b > a) br_before.push_back(l.substr(a, b - a));
+            }
+        }
         else if (!strcmp(argv[i], "--press") && i + 1 < argc) {
             if (!parse_presses(argv[++i])) return 2;
         }
@@ -832,12 +857,18 @@ int main(int argc, char** argv) {
         br->rom_loaded = 1;
         br->eval();
     }
-    enum { P_IDLE, P_ACK, P_POLL, P_DELAY, P_READ, P_STALL, P_WRITE, P_LRESET, P_LACK, P_LPOLL, P_WAITGO, P_DONE } ps = P_IDLE;
+    enum { P_IDLE, P_ACK, P_POLL, P_DELAY, P_READ, P_STALL, P_WRITE, P_LRESET, P_LACK, P_LPOLL, P_LATE, P_ABANDON, P_WAITGO, P_DONE } ps = P_IDLE;
     const long P_CHUNK = 4096, P_STALL_CLKS = 40000;
     long pa = 0, pt = 0, pchunk_end = 0, p_file_bytes = 0;
     bool pfirst = true, p_resave = false, p_reset_n = true, p_letgo_seen = false;
     double pphase = 0;
     std::vector<uint8_t> pfile;
+    std::vector<uint16_t> pother;                // --bridge-before's file
+    const std::vector<uint16_t>* psrc = &sbuf;   // the file going in
+    size_t p_bi = 0;                             // how many of --bridge-before are done
+    int p_again = 0, p_next = 0, p_from = 0;
+    long p_since = -1, p_host = 0, p_late = -1;  // clk_cpu since a save's Savestate Start; left of Reset Game; since the vblank
+    bool p_vb = false, p_rst_prev = false, p_save2 = false;
     // the window's words, timed (dbg_ss_word)
     unsigned w_words = 0, w_slow_bus = 0, w_slow_ee = 0, w_pend_last = 0, w_err_seen = 0;
     bool w_busy_prev = false, w_ee_word = false;
@@ -993,6 +1024,7 @@ int main(int argc, char** argv) {
     // period, then its clk_cpu edge; what it drives goes to the board for the
     // next edge. The board's reset and pause as core_top makes them.
     struct { unsigned status = 0, loading = 0, refused = 0, d = 0; } bw;
+    bool br_abort_seen = false;
     auto p_clock = [&]() {
         br->bridge_rd = 0; br->bridge_wr = 0;
         switch (ps) {
@@ -1000,13 +1032,38 @@ int main(int argc, char** argv) {
             if (save_path && !load_path && frame >= save_frame) {
                 br->savestate_start = 1; ps = P_ACK; p_resave = false;
                 fprintf(stderr, "state: Savestate Start at frame %d\n", frame);
-            } else if (load_path && frame >= load_frame) {
+                p_since = 0;
+            } else if (load_path && frame >= std::max(load_frame, p_next)) {
                 pa = 0; pt = 0; pchunk_end = P_CHUNK;
                 p_file_bytes = br_short >= 0 ? std::min<long>(br_short & ~3L, NW * 2) : NW * 2;
+                psrc = &sbuf; p_again = 0;
+                if (p_bi < br_before.size()) {
+                    const std::string& b = br_before[p_bi];
+                    p_file_bytes = NW * 2;
+                    if (b == "twice") p_again = 1;
+                    else if (!b.compare(0, 6, "short:")) p_file_bytes = std::min<long>(atol(b.c_str() + 6) & ~3L, NW * 2);
+                    else if (b != "abandon") {
+                        FILE* f = fopen(b.c_str(), "rb");
+                        if (!f) { perror(b.c_str()); exit(1); }
+                        std::vector<uint8_t> v(NW * 2, 0);
+                        if (fread(v.data(), 1, v.size(), f) == 0) { fprintf(stderr, "state: %s is empty\n", b.c_str()); exit(1); }
+                        fclose(f);
+                        pother.resize(NW);
+                        for (int k = 0; k < NW; k++) pother[k] = (uint16_t)(v[2 * k] << 8 | v[2 * k + 1]);
+                        psrc = &pother;
+                    }
+                    fprintf(stderr, "state: first, %s:\n", b.c_str());
+                }
                 if (br_reset) { p_reset_n = false; br->reset_n = 0; }
                 fprintf(stderr, "state: the file's %ld bytes going in at frame %d%s\n", p_file_bytes, frame,
                         br_reset ? ", the Pocket's reset held" : "");
                 ps = P_WRITE;
+            }
+            break;
+        case P_DONE:
+            if (save2_path && save2_k >= 0 && after && after_k >= save2_k) {
+                br->savestate_start = 1; ps = P_ACK; p_resave = false; p_save2 = true; p_since = 0; save2_k = -1;
+                fprintf(stderr, "state: Savestate Start again at frame %d\n", frame);
             }
             break;
         case P_ACK:
@@ -1038,7 +1095,7 @@ int main(int argc, char** argv) {
                 pt = 0; pfirst = false;
                 if (pa >= NW * 2) {
                     for (int k = 0; k < NW; k++) sbuf[k] = (uint16_t)(pfile[2 * k] << 8 | pfile[2 * k + 1]);
-                    write_state(p_resave ? resave_path : save_path);
+                    write_state(p_save2 ? save2_path : p_resave ? resave_path : save_path);
                     ps = P_WAITGO;
                 }
                 else if (pa == pchunk_end) { ps = P_STALL; pt = 0; }
@@ -1052,12 +1109,16 @@ int main(int argc, char** argv) {
         case P_WRITE:
             if (pt == 0) {
                 br->bridge_addr = 0x40000000 + pa;
-                br->bridge_wr_data = (uint32_t)(sbuf[pa / 2] << 16 | sbuf[pa / 2 + 1]);
+                br->bridge_wr_data = (uint32_t)((*psrc)[pa / 2] << 16 | (*psrc)[pa / 2 + 1]);
             }
             if (pt == 5) br->bridge_wr = 1;
             if (++pt == br_period) {
                 pt = 0; pa += 4;
-                if (pa >= p_file_bytes) { ps = br_reset ? P_LRESET : P_LACK; br->savestate_load = br_reset ? 0 : 1; }
+                if (pa >= p_file_bytes && p_again) { p_again--; pa = 0; pt = -P_STALL_CLKS; pchunk_end = P_CHUNK; }
+                else if (pa >= p_file_bytes && p_bi < br_before.size() && br_before[p_bi] == "abandon") {
+                    p_from = frame; ps = P_ABANDON;
+                }
+                else if (pa >= p_file_bytes) { ps = br_reset ? P_LRESET : P_LACK; br->savestate_load = br_reset ? 0 : 1; }
                 else if (pa == pchunk_end) { pchunk_end += P_CHUNK; pt = -P_STALL_CLKS; }
             }
             break;
@@ -1070,35 +1131,68 @@ int main(int argc, char** argv) {
             if (br->savestate_load_ack) { br->savestate_load = 0; ps = P_LPOLL; }
             break;
         case P_LPOLL:
-            if (br->savestate_load_err) {
+            if (br->savestate_load_err && p_bi < br_before.size()) {
+                fprintf(stderr, "state: answered an error at frame %d%s\n", frame, t->ss_refused ? " (the header refused)" : "");
+                p_bi++; p_next = frame + br_gap; ps = P_IDLE;
+            }
+            else if (br->savestate_load_ok && p_bi < br_before.size()) {
+                fprintf(stderr, "state: answered ok at frame %d: it must not\n", frame); exit(1);
+            }
+            else if (br->savestate_load_err) {
+                if (!br_before.empty()) frames = std::min(frames, frame + 30);
                 fprintf(stderr, "state: Savestate Load answered an error at frame %d%s; the game goes on\n", frame,
                         t->ss_refused ? " (the header refused)" : "");
                 plan_on = true; wst = W_DONE; ps = P_DONE;
             }
             else if (br->savestate_load_ok) {
-                if (resave_path) { br->savestate_start = 1; ps = P_ACK; p_resave = true; }
+                if (resave_path && br_late >= 0) { ps = P_LATE; p_late = -1; }
+                else if (resave_path) { br->savestate_start = 1; ps = P_ACK; p_resave = true; }
                 else ps = P_WAITGO;
+            }
+            break;
+        case P_LATE:
+            if (p_late >= br_late) {
+                br->savestate_start = 1; ps = P_ACK; p_resave = true; p_from = frame;
+                fprintf(stderr, "state: Savestate Start %ld clocks after the vblank, the board's status %d\n", p_late, (int)t->ss_status);
+            }
+            break;
+        case P_ABANDON:
+            // no Savestate Load: the game has to start again by itself
+            if (br_abort_seen || frame > p_from + 400) {
+                fprintf(stderr, "state: given up at frame %d, %s\n", frame, br_abort_seen ? "the game started again" : "the board still stopped");
+                p_bi++; p_next = frame + br_gap; ps = P_IDLE;
             }
             break;
         default: break;
         }
+        if ((ps == P_ACK || ps == P_POLL) && p_resave && br_late >= 0 && frame > p_from + 200) {
+            fprintf(stderr, "state: Savestate Start not answered in 200 frames\n"); exit(1);
+        }
         br->clk_74a = 1; br->eval();
         br->clk_74a = 0; br->eval();
     };
-    bool br_abort_seen = false;
     auto p_step = [&]() {
+        if (p_since >= 0 && p_since++ == br_reset_in) {
+            p_host = 32000;
+            fprintf(stderr, "state: Reset Game at frame %d, line %d%s\n", frame, (int)t->dbg_vpos, t->dbg_freeze ? ", frozen" : "");
+        }
+        if (p_host > 0) p_host--;
+        if (ps == P_LATE) { if (p_late >= 0) p_late++; else if (t->vblank && !p_vb) p_late = 0; }
+        p_vb = t->vblank;
         for (pphase += 74.25 / 32.0; pphase >= 1; pphase -= 1) p_clock();
-        br->ss_status = bw.status; br->ss_loading = bw.loading; br->ss_refused = bw.refused; br->ss_do = bw.d;
+        br->ss_status = bw.status; br->ss_loading = bw.loading; br->ss_do = bw.d;
+        br->host_rst = p_host > 0;
         br->clk = 1; br->eval();
         br->clk = 0; br->eval();
         t->ss_save = br->ss_save; t->ss_go = br->ss_go; t->ss_addr = br->ss_addr;
         t->ss_rd = br->ss_rd; t->ss_wr = br->ss_wr; t->ss_di = br->ss_di;
-        bool rst = (!p_reset_n && !br->hold_reset) || br->abort_rst;
+        bool rst = br->game_rst;
         t->rst = rst; t->rst_cpu = rst; t->rst_vid = rst; t->ss_rst = br->abort_rst;
-        if (br->abort_rst && !br_abort_seen) {
-            br_abort_seen = true;
+        if (rst != p_rst_prev) fprintf(stderr, "state: the board %s reset at frame %d, clock %llu\n", rst ? "in" : "out of", frame, (unsigned long long)cyc);
+        p_rst_prev = rst;
+        if (br->abort_rst && !br_abort_seen)
             fprintf(stderr, "state: the load cut short at frame %d: the board and its engine reset\n", frame);
-        }
+        br_abort_seen = br->abort_rst;
         if (br_menu)
             t->pause = (save_path && !load_path && frame >= save_frame - 5 && !p_letgo_seen) && !br->pause_lift;
     };
@@ -1280,6 +1374,7 @@ int main(int argc, char** argv) {
             if (fz && !frz_prev && (br ? (ps == P_ACK || ps == P_POLL) : wst == W_ASKWAIT)) {
                 frz_line = t->dbg_vpos; frz_voices = t->dbg_voices; frz_frame = frame;
                 frz_dirty = M.wr_before + M.wr_window > 0;
+                if (p_since >= 0) fprintf(stderr, "state: frozen %ld clocks after Savestate Start\n", p_since);
             }
             frz_prev = fz;
             // the window's words, as the engine times them
@@ -1299,6 +1394,7 @@ int main(int argc, char** argv) {
             if (br) {
                 p_step();
                 if (ps == P_WAITGO && t->ss_status == 0 && !p_letgo_seen) { p_letgo_seen = true; let_go(); ps = P_DONE; }
+                if (p_save2 && ps == P_WAITGO && t->ss_status == 0) { fprintf(stderr, "state: going on at frame %d\n", frame); ps = P_DONE; }
             }
             if (!br) t->ss_save = 0, t->ss_go = 0, t->ss_rd = 0, t->ss_wr = 0;
             if (!br) switch (wst) {

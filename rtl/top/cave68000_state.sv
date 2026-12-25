@@ -827,7 +827,10 @@ module cave68000_state #(
             end
 
         E_WAITN:
-            if (vcount == sv_n) begin
+            if (ss_save) begin
+                // (as above, in the lines before it would have)
+                cnt <= 8'd3; st <= E_FROZEN;
+            end else if (vcount == sv_n) begin
                 // let go, all in one clock
                 ss_freeze <= 1'b0; ss_park68 <= 1'b0;
                 loaded <= 1'b0; st <= E_RUN;

@@ -708,12 +708,13 @@ pocket_sync_bus #(.W(4), .INIT(4'd0)) s_game96 (
     .q   (game)
 );
 
-// A load of a save state that comes under the Pocket's reset (a wake) holds
-// the board out of it (ss_hold_reset) until the reset ends; a load cut short
-// resets the board (ss_abort). Both from pocket_state, on clk_cpu.
-wire ss_hold_reset, ss_abort;
+// The Pocket's reset and Reset Game go through pocket_state (game_rst, on
+// clk_cpu), which holds them off while a save or a load is under way and
+// resets the board itself when a load can't be finished (ss_abort: the
+// engine's reset, with it).
+wire game_rst, ss_abort;
 reg  board_rst = 1'b1;
-always @(posedge clk) board_rst <= rst_por | ((~reset_n_96 | host_rst) & ~ss_hold_reset) | ss_abort;
+always @(posedge clk) board_rst <= rst_por | game_rst;
 
 // clk_cpu is aligned with clk (3:1, one VCO): a register is the crossing
 reg  rst_cpu = 1'b1;
@@ -1057,20 +1058,20 @@ pocket_state #(.SIZE (SS_SIZE)) u_state (
     .savestate_load_ok   (savestate_load_ok),
     .savestate_load_err  (savestate_load_err),
     .reset_n             (reset_n),
+    .host_rst            (host_rst),
     .rom_loaded          (board_loaded_cpu),
     .ss_save             (ss_save),
     .ss_go               (ss_go),
     .ss_status           (ss_status),
     .ss_loading          (ss_loading),
-    .ss_refused          (ss_refused),
     .ss_addr             (ss_addr),
     .ss_rd               (ss_rd),
     .ss_do               (ss_do),
     .ss_wr               (ss_wr),
     .ss_di               (ss_di),
     .pause_lift          (ss_pause_lift),
-    .hold_reset          (ss_hold_reset),
     .load_blank          (ss_load_blank),
+    .game_rst            (game_rst),
     .abort_rst           (ss_abort)
 );
 `else
@@ -1082,7 +1083,8 @@ assign {savestate_load_ack, savestate_load_busy, savestate_load_ok, savestate_lo
 assign {ss_save, ss_go, ss_rd, ss_wr} = 4'd0;
 assign ss_addr = 18'd0;
 assign ss_di   = 16'd0;
-assign {ss_pause_lift, ss_hold_reset, ss_load_blank, ss_abort} = 4'd0;
+assign {ss_pause_lift, ss_load_blank, ss_abort} = 3'd0;
+assign game_rst = ~reset_n_96 | host_rst;
 `endif
 
 // ================================================================== board
