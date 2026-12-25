@@ -8,16 +8,26 @@
 //
 //   p1/p2 = {b4,b3,b2,b1,right,left,down,up} is exactly key[7:0]:
 //   up, down, left, right, A (button 1, shot), B (button 2, bomb), X (button
-//   3), Y (button 4, gaia, theroes and the fighters). Select (key[14]) is the coin, Start
+//   3), Y (button 4, gaia and theroes). Select (key[14]) is the coin, Start
 //   (key[15]) is start.
+//
+// The fighters (game ids 7, Power Instinct 2, and 8, Gogetsuji Legends) have A
+// and Y the other way round: their buttons 1-4 are light punch, light kick,
+// heavy punch and heavy kick (each pressed in a fight in MAME), so the four in
+// a square are the usual layout, punches above kicks and light on the left:
+//   Y light punch   X heavy punch
+//   B light kick    A heavy kick
+// A player with row set has a controller whose buttons are not that square (a
+// DB15 stick, an NES or PC Engine pad, on SNAC) and keeps A, B, X, Y as buttons
+// 1-4: a stick's own order, and on a pad with only two a punch and a kick.
 //
 // Rapid shot is button 1 pressed on one frame and released on the next,
 // toggled once a frame at the end of vblank. The games read their buttons
 // once a frame, each at its own point in it, so they see a new press every
 // other frame, the fastest they can use: in MAME's ddonpach that is shots and
 // never the laser, the same score as two frames on and two off. A wins:
-// button 1 is A or the rapid press, so A and the rapid key together are the
-// button held. A player's phase rests pressed while that player's rapid key
+// button 1 is A (Y in the fighters) or the rapid press, so A and the rapid key
+// together are the button held. A player's phase rests pressed while that player's rapid key
 // is up, so the key fires on the frame it is pressed. The phase is flipped at
 // the end of vblank, clear of the reads made as vblank begins (ddonpach's, in
 // its interrupt).
@@ -51,6 +61,7 @@ module pocket_inputs (
     input  wire        rst,           // the board's reset, on clk
     input  wire [15:0] k1_in, k2_in,  // the players' controls, on clk
     input  wire [1:0]  rot,           // player 1's D-pad turn
+    input  wire [1:0]  row,           // {p2, p1}: buttons not in a square, on clk
     input  wire [1:0]  rapid,         // the Rapid Shot setting, on clk
     input  wire [3:0]  game,          // CaveGameConfig's index, on clk
     input  wire        vb,            // the board's vblank, on clk
@@ -78,6 +89,9 @@ module pocket_inputs (
     reg  beatem = 1'b0;               // a game that plays with button 3
     always @(posedge clk) beatem <= (game == 4'd6 || game == 4'd7 || game == 4'd8 || game == 4'd10);
 
+    reg  [1:0] square = 2'b00;        // {p2, p1}: the fighters' layout
+    always @(posedge clk) square <= {2{game == 4'd7 || game == 4'd8}} & ~row;
+
     wire on_r = beatem ? (rapid != 2'd3) : (rapid == 2'd0 || rapid == 2'd2);
     wire on_x = !beatem && (rapid == 2'd1 || rapid == 2'd2);
 
@@ -94,11 +108,13 @@ module pocket_inputs (
         if (!rk[1]) phase[1] <= 1'b1;
     end
 
-    wire [1:0] b1 = rk & phase;
+    wire [1:0] ka = {k2[4], k1[4]}, ky = {k2[7], k1[7]};
+    wire [1:0] b1 = (square & ky | ~square & ka) | rk & phase;
+    wire [1:0] b4 =  square & ka | ~square & ky;
     wire [1:0] b3 = {k2[6], k1[6]} & {2{!on_x}};
 
-    assign p1    = {k1[7], b3[0], k1[5], k1[4] | b1[0], dpad_turn(k1[3:0], rot)};
-    assign p2    = {k2[7], b3[1], k2[5], k2[4] | b1[1], k2[3:0]};
+    assign p1    = {b4[0], b3[0], k1[5], b1[0], dpad_turn(k1[3:0], rot)};
+    assign p2    = {b4[1], b3[1], k2[5], b1[1], k2[3:0]};
     assign coin  = {k2[14], k1[14]};
     assign start = {k2[15], k1[15]};
 endmodule

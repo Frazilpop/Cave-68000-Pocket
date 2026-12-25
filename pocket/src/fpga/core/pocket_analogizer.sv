@@ -67,6 +67,7 @@ module pocket_analogizer (
     input  wire [15:0] cont1_key, cont2_key,  // the Pocket's controls (clk_74a)
     output wire [15:0] key1, key2,          // the players' controls
     output wire        p1_snac,             // player 1 is on a SNAC controller
+    output wire [1:0]  row,                 // {p2, p1}: on one without the Pocket's square of four buttons
 
     inout  wire [7:0]  cart_tran_bank2,
     output wire        cart_tran_bank2_dir,
@@ -124,6 +125,10 @@ module pocket_analogizer (
     assign key1    = (p1_sel == 2'd1) ? snac1 : (p1_sel == 2'd2) ? snac2 : cont1_key;
     assign key2    = (p2_sel == 2'd1) ? snac1 : (p2_sel == 2'd2) ? snac2 : cont2_key;
     assign p1_snac = (p1_sel != 2'd0);
+    // of the SNAC controllers only an SNES pad has A, B, X and Y where the
+    // Pocket has them
+    wire   snes    = (ctype == 5'h03 || ctype == 5'h0B);
+    assign row     = {p2_sel != 2'd0 && !snes, p1_sel != 2'd0 && !snes};
 
     // Y/C: the colour subcarrier as a step of a 40-bit phase per clk_vid
     // clock, f * 2^40 / 28 MHz (NTSC 3.579545 MHz, PAL 4.43361875 MHz)

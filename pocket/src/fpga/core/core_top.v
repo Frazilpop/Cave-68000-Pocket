@@ -733,7 +733,8 @@ localparam [15:0] DSW = 16'hfffb;
 // one cycle earlier on one bit than another is invisible to a game polling
 // at 57 Hz.
 //
-// pocket_inputs makes the board's words from them: A, B, X, Y buttons 1-4,
+// pocket_inputs makes the board's words from them: A, B, X, Y buttons 1-4
+// (the fighters' Y, B, X, A, punches above kicks, on a pad with that square),
 // Select the coin, Start start, the D-pad turned for Tate, and rapid shot on
 // the key the Rapid Shot setting gives (R by default), toggled once a frame
 // at the end of vblank. In the beat 'em ups, which play with button 3, X
@@ -752,6 +753,8 @@ localparam [15:0] DSW = 16'hfffb;
 // to the adapter's picture, which is the board's own, never turned.
 wire [15:0] key1, key2;
 wire        p1_snac;
+wire [1:0]  row_vid, row_cpu;            // {p2, p1}: a SNAC controller without the square
+synch_3 #(.WIDTH(2)) s_row (.i(row_vid), .o(row_cpu), .clk(clk_cpu), .rise(), .fall());
 wire [15:0] k1, k2;
 synch_3 #(.WIDTH(16)) s_k1 (.i(key1), .o(k1), .clk(clk_cpu), .rise(), .fall());
 synch_3 #(.WIDTH(16)) s_k2 (.i(key2), .o(k2), .clk(clk_cpu), .rise(), .fall());
@@ -1368,7 +1371,7 @@ synch_3 s_vb_cpu   (.i(vblank_b), .o(vb_cpu), .clk(clk_cpu), .rise(), .fall());
 
 // the players' controls into the board's words (inputs, above)
 pocket_inputs inputs (
-    .clk (clk_cpu), .rst (rst_cpu), .k1_in (k1), .k2_in (k2), .rot (rot_in), .rapid (rapid_cpu),
+    .clk (clk_cpu), .rst (rst_cpu), .k1_in (k1), .k2_in (k2), .rot (rot_in), .row (row_cpu), .rapid (rapid_cpu),
     .game (game), .vb (vb_cpu),
     .p1 (in_p1), .p2 (in_p2), .coin (in_coin), .start (in_start)
 );
@@ -1481,6 +1484,7 @@ pocket_analogizer u_analogizer (
     .pocket_off     (anz_pocket_off),
     .cont1_key      (cont1_key[15:0]), .cont2_key (cont2_key[15:0]),
     .key1           (key1),     .key2   (key2),     .p1_snac (p1_snac),
+    .row            (row_vid),
     .cart_tran_bank2 (cart_tran_bank2), .cart_tran_bank2_dir (cart_tran_bank2_dir),
     .cart_tran_bank3 (cart_tran_bank3), .cart_tran_bank3_dir (cart_tran_bank3_dir),
     .cart_tran_bank1 (cart_tran_bank1), .cart_tran_bank1_dir (cart_tran_bank1_dir),
