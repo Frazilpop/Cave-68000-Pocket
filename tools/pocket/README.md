@@ -19,14 +19,17 @@ You can also give a list of ROM ids separated by commas, e.g.
 The core supports the following ROM ids: `donpachi`, `donpachij`,
 `donpachijs`, `donpachikr`, `donpachihk`, `ddonpach`, `ddonpachj`, `esprade`,
 `espradej`, `espradejo`, `feversos`, `dfeveron`, `uopoko`, `uopokoj`,
-`guwange`, `guwanges`, `gaia`, `theroes` and `theroesa`; Air Gallet's
+`guwange`, `guwanges`, `gaia`, `theroes` and `theroesa`; Power Instinct 2's
+`pwrinst2`, `pwrinst2a`, `pwrinst2j` and `pwrinst2ja`; Gogetsuji Legends'
+`plegends` and `plegendsj`; Air Gallet's
 `agallet`, `agalletu`, `agalletj`, `agalletk`, `agallett`, `agalleth` and
 the older `agalleta`, `agalletau`, `agalletaj`, `agalletak`, `agalletat`,
 `agalletah`; and Sailor Moon's `sailormn`, `sailormne`, `sailormnu`,
 `sailormnk`, `sailormnt`, `sailormnh`, `sailormnnj`, `sailormnne`,
 `sailormnnu`, `sailormnnk`, `sailormnnt`, `sailormnnh`, `sailormnoj`,
 `sailormnoe`, `sailormnou`, `sailormnok`, `sailormnot` and `sailormnoh`.
-Within each of their versions the sets differ only in the factory EEPROM.
+Within each of Air Gallet's and Sailor Moon's versions the sets differ only
+in the factory EEPROM.
 
 Each image holds the game's regions packed one after another, in the order
 the MiSTer core's MRAs put them – program, EEPROM, samples, layer 0, layer 1,
@@ -45,7 +48,12 @@ Moon's sprites as they are on the chips, still encrypted. A marker word at
 0x080000 (1 for Air Gallet, 2 for Sailor Moon), where the program region is
 otherwise zero, says so, and the core unpacks the layer and decrypts the
 sprites as it loads the file. Images made before 1.2.1 have that done
-already and no marker, and still load. `--layout` prints each set's layout.
+already and no marker, and still load. Power Instinct 2's and Gogetsuji
+Legends' images hold the program and its data ROM, a blank EEPROM (the sets
+have none), the sound board's Z80 ROM and its two OKIs' samples, then four
+layers and the sprites, which the core unscrambles as it loads the file.
+Power Instinct 2's 1 MB layers are there twice, as MAME folds them.
+`--layout` prints each set's layout.
 
 Bytes are in the order the board reads them: the program as MAME's region
 (even byte = the high byte of the 68000's word), the EEPROM, samples and
@@ -56,9 +64,10 @@ The script finds each chip by its CRC32 and size, and will look through every
 zip in the folder (the game's own zip and its parent's first; a browser's
 `ddonpach(1).zip` counts as `ddonpach.zip`), so merged, split and non-merged
 sets all work. A `<rom id>/` folder of loose files works too. The list of
-chips is copied from `ROM_START` in MAME's `cave.cpp`. Nothing is patched:
-the MiSTer core's MRAs patch DoDonPachi's ROM check and the EEPROMs, but
-MAME boots the sets as dumped, and so does this core.
+chips is copied from `ROM_START` in MAME's `cave.cpp`. Nothing is patched
+but one word of `pwrinst2a`, which MAME puts right as well: the MiSTer core's
+MRAs patch DoDonPachi's ROM check and the EEPROMs, but MAME boots the sets as
+dumped, and so does this core.
 
 `verify_rom.py` puts each set's files under `build/mame/roms/<rom id>/` by
 their MAME names, runs MAME with `tools/mame_cave_regions.lua`, which saves
@@ -86,11 +95,13 @@ Each game's instance JSON, in `Assets/cave68000/frazilpop.Cave 68000/` (the
 other versions' in `_alternatives/` there), points at that file and tells the
 board which game it is. The Pocket loads the file at bridge address 0, and byte *n* of the
 file ends up at SDRAM byte *n*, apart from the layer and sprites the core
-unpacks for Air Gallet and Sailor Moon. DonPachi's five instance JSONs also pick
+puts in order for the Z80 boards' games. DonPachi's five instance JSONs also pick
 the second bitstream, `donpachi.rbf_r`, which has its two OKI M6295s and the
 NMK112 in place of the YMZ280B, and Air Gallet's and Sailor Moon's pick the
 third, `agallet.rbf_r`, with their Z80 sound board (TV80, a YM2151 and two
-OKIs) and the 68000's work RAM in the Pocket's SRAM.
+OKIs) and the 68000's work RAM in the Pocket's SRAM. Power Instinct 2's and
+Gogetsuji Legends' pick the fourth, `pwrinst2.rbf_r`: the same with a YM2203
+in place of the YM2151, the NMK112 and a fourth layer.
 
 Every bitstream also reads `Assets/analogizer/common/analogizer.bin`, the
 Analogizer's shared settings file, if it is there (a data slot at bridge
@@ -178,7 +189,9 @@ sim | MAME | difference for any frame that differs. `--mame-budget` cuts each
 sprite list where MAME's sprite chip runs out of time, so the frames MAME
 cut compare too. `--pocket` runs the board on the Pocket's own memory
 controllers and models of the parts instead (`sim/ddonpach/build.sh
---pocket`). For DonPachi's sets, build with `--oki`.
+--pocket`). For DonPachi's sets, build with `--oki`, for Air Gallet's and
+Sailor Moon's with `--z80`, and for Power Instinct 2's and Gogetsuji Legends'
+with `--pwr`.
 
 `diff_cave_frame.py` compares the harness's frames with MAME's pictures:
 the same frame (`--shift K` for an offset), the nearest within `--window W`
@@ -211,15 +224,16 @@ sim/ddonpach/build.sh                 # build/obj_ddonpach/tb_ddonpach
 sim/ddonpach/build.sh --pocket        # build/obj_pocket/tb_pocket, on the Pocket's memories
 sim/ddonpach/build.sh --oki           # DonPachi's board, build/obj_donpachi/tb_ddonpach
 sim/ddonpach/build.sh --z80           # Air Gallet's and Sailor Moon's, build/obj_z80/tb_ddonpach
+sim/ddonpach/build.sh --pwr           # Power Instinct 2's and Gogetsuji Legends', build/obj_pwr/tb_ddonpach
 sim/ddonpach/build.sh --anz           # with the Analogizer, build/obj_anz/tb_ddonpach
 build/obj_ddonpach/tb_ddonpach build/pocket/ddonpach.rom 1 3600 build/sim/ddonpach 600,1800,3000
 ```
 
 Run it from the repository root (fx68k loads its microcode from there). The
 arguments are the image, the game id (0 feversos and dfeveron, 1 ddonpach,
-2 donpachi, 3 esprade, 4 uopoko, 5 guwange, 6 gaia and theroes, 9 agallet,
-10 sailormn), the frames
-to run, where to write, and the frames to save as `frame_NNNNN.ppm`.
+2 donpachi, 3 esprade, 4 uopoko, 5 guwange, 6 gaia and theroes, 7 pwrinst2,
+8 plegends, 9 agallet, 10 sailormn), the frames to run, where to write, and
+the frames to save as `frame_NNNNN.ppm`.
 `stats.csv` gets a line a frame. `--trace` writes the bus in the Lua
 script's format, `--press` takes inputs as above (with `Pause`, the
 Pocket's menu, too), `--wav` writes the sound, and `--prog` / `--replay` are
@@ -267,7 +281,8 @@ SDRAM controller and a model of the SDRAM behind it. Each pair is an image to
 load and a file of the bytes SDRAM should end up holding (for Air Gallet and
 Sailor Moon an image made before 1.2.1, for any other game the image itself).
 Several pairs load one after another from one power-on. `--plain` builds
-the loader as the other two bitstreams have it, without the unpacking.
+the loader as the main and DonPachi's bitstreams have it, without the
+unpacking, and `--tiles` as Power Instinct 2's has it.
 
 ### Save states
 
@@ -278,15 +293,21 @@ tools/pocket/state_test.sh donpachi 400 --resave --pocket
 
 One run saves a state from the given frame and plays on; a fresh run loads
 the file at its frame 30 and plays on too. From the clock each lets go, both
-write a line a frame (the picture's CRC and the sound's over every clock),
-and the script checks that every line matches. `--resave` also reads the
+write the CRC of every picture, and the sound's over every clock in windows
+a frame long, and the script checks that they all match. `--resave` also
+reads the
 state back before the load lets go and checks it is the file written, bar
 the frame number. `--pocket` runs both on the Pocket's memories. The
 `--after N` sets how many frames both runs play on (300 by default),
 `--load-at F` the loaded run's frame. It takes every set the harness plays,
-Air Gallet and Sailor Moon included. The harness's own options are
+the Z80 boards' games included. The harness's own options are
 `--state-save`, `--state-load`, `--resave`, `--save2` (a second save some
-frames on, to compare two runs' states) and `--after`.
+frames on, to compare two runs' states) and `--after`. In `tb_pocket`,
+`--bridge` puts the saves and loads through the shell's `pocket_state`, as the
+Pocket makes them, and `--bridge-before`, `--bridge-late` and
+`--bridge-reset-in` try what can go wrong there: a file refused or cut short
+before the good one, a save asked for as a load ends, and a reset during a
+save.
 
 ### The sound
 
@@ -349,9 +370,11 @@ writes the same log for a run of the game, and `diff_z80_log.py` compares
 two logs access for access (`--kinds` picks the Z80's ports, its memory or
 the 68000's side). `oki_model.py --z80` plays the log's OKI commands through
 MAME's chips, and `cmp_samples.py` compares two sample files over the length
-they share.
+they share. For Power Instinct 2 and Gogetsuji Legends the same tools take
+`--pwr`: `sim/z80/build.sh --pwr` (into `build/obj_pwrsnd`), the whole board
+built with `--pwr`, and `oki_model.py --pwr`.
 
-The YM2151 has benches of its own:
+The YM2151 and the YM2203 have benches of their own:
 
 ```sh
 sim/ym2151/build.sh
@@ -364,7 +387,9 @@ python3 -I sim/ym2151/fuzz.py build/sim/ym2151/fuzz.txt --seed 1 --seconds 20
 MAME checkout), sample for sample, and checks the status reads MAME's Z80
 made. `fuzz.py` writes random register logs that play every part of the
 chip the two games' music leaves out. `sim/ym2151/build.sh jt51` builds the
-same bench on jt51, the chip first tried, for comparison.
+same bench on jt51, the chip first tried, for comparison. `sim/ym2203` is the
+same for the YM2203 (`rtl/cave/YM2203.sv`) and Power Instinct 2's and
+Gogetsuji Legends' logs, with a `fuzz.py` of its own.
 
 ### The Analogizer
 

@@ -35,11 +35,12 @@ The Cave driver in `src/mame/atlus/` – `cave.cpp` (the boards, clocks,
 memory maps, inputs and ROM sets), `cave_v.cpp` and `sprite013` – is
 BSD-3-Clause, © Luca Elia, and so are `src/devices/video/tmap038` (© Luca
 Elia, Paul Priest, David Haywood) and `src/devices/sound/ymz280b.cpp` (©
-Aaron Giles). For Air Gallet and Sailor Moon's sound board, the
-`cave_z80_state` parts of `cave.cpp`, `src/devices/sound/okim6295.cpp` and
-`okiadpcm.cpp`, `src/devices/sound/ymopm.*` and `3rdparty/ymfm` (Aaron
-Giles), which `sim/ym2151` compiles in as its reference, are BSD-3-Clause
-too. They are the only public documentation of these chips, and nothing
+Aaron Giles). For the Z80 sound boards of Air Gallet, Sailor Moon,
+Power Instinct 2 and Gogetsuji Legends, the `cave_z80_state` parts of
+`cave.cpp`, `src/devices/sound/okim6295.cpp` and `okiadpcm.cpp`,
+`src/devices/sound/ymopm.*` and `3rdparty/ymfm` (Aaron Giles), which
+`sim/ym2151` and `sim/ym2203` compile in as their reference, are
+BSD-3-Clause too. They are the only public documentation of these chips, and nothing
 from them is copied into the HDL except ymfm's tables (below). `tools/pocket/build_rom.py` lists
 each set's chips, CRCs and sizes as `cave.cpp`'s `ROM_START` blocks give
 them.
@@ -73,17 +74,21 @@ carry its notice too.
 
 ### TV80 – MIT
 `rtl/tv80/` is Guy Hutchison's TV80 (© 2004 Guy Hutchison), based on Daniel
-Wallner's T80, from hutch31/tv80 at `66a131c`: the Z80 of Air Gallet and
-Sailor Moon's sound board. It is kept in the tree with two changes, each
-described in `tv80_core.v`: MAME's power-on registers, and the NMI answered
-in 11 T-states, as a Z80 does. Keep the notice.
+Wallner's T80, from hutch31/tv80 at `66a131c`: the Z80 of the sound boards
+in Air Gallet, Sailor Moon, Power Instinct 2 and Gogetsuji Legends. It is
+kept in the tree with four changes, each described in `tv80_core.v`: MAME's
+power-on registers; the NMI answered in 11 T-states, as a Z80 does; an NMI
+during an interrupt's acknowledge held until the handler's first instruction
+is done; and a port for save states. Keep the notice.
 
 ### Ports of MAME's sound chips – BSD-3-Clause
 The YM2151 of Air Gallet and Sailor Moon's sound board, `rtl/cave/YM2151.sv`,
-is written for this core to ymfm's model of the chip, and its sine, power,
-phase step, envelope and detune tables are ymfm's (© 2021 Aaron Giles,
-BSD-3-Clause). The notice is in the file's header, and goes with the core in
-binary form as well.
+and the YM2203 of Power Instinct 2 and Gogetsuji Legends',
+`rtl/cave/YM2203.sv`, are written for this core to ymfm's models of the
+chips. Their sine, power, phase step, envelope, detune and volume tables, some
+of them shared in `rtl/cave/CaveFmTables.sv`, are ymfm's (© 2021 Aaron Giles,
+BSD-3-Clause). The notice is in each file's header, and goes with the core in
+binary form as well, in `licences.txt`.
 
 The references the sound is checked against keep MAME's licence:
 
@@ -92,7 +97,8 @@ The references the sound is checked against keep MAME's licence:
 - `tools/pocket/oki_model.py` is a port of MAME's `okim6295.cpp`,
   `okiadpcm.cpp` and `nmk112.cpp` (Mirko Buffoni, Aaron Giles, Andrew
   Gardner, Alex W. Jackson), cut to what DonPachi uses; its `--z80` mode
-  plays Air Gallet and Sailor Moon's two OKIs the same way.
+  plays Air Gallet and Sailor Moon's two OKIs the same way, and `--pwr`
+  Power Instinct 2 and Gogetsuji Legends'.
 
 ### RndMnkIII's Analogizer module – MIT, with GPL parts
 `pocket/src/fpga/analogizer/` is the adapter module of RndMnkIII's
@@ -119,8 +125,8 @@ License), trimmed by Analogue.
 
 Everything else under `rtl/`, `sim/`, `tools/` and `pocket/` – the board's
 top level and its Pocket memory adapters, DonPachi's sound
-(`rtl/cave/SoundOki.sv`), Air Gallet and Sailor Moon's sound board
-(`rtl/cave/SoundZ80.sv`, with the YM2151 above), the Pocket shell and its
+(`rtl/cave/SoundOki.sv`), the Z80 sound boards (`rtl/cave/SoundZ80.sv`, with
+the YM2151 and YM2203 above), the Pocket shell and its
 Analogizer wrapper (`pocket_analogizer.sv`), the simulation harnesses and
 the tools – is GPL-3.0-or-later, as each file's header says (the combination is
 GPL-3.0-only).

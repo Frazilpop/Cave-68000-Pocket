@@ -6,7 +6,7 @@
 Pocket!**
 
 This core recreates the board these games all run on – The Cave 68000. It
-plays ten games in total.
+plays twelve games in total.
 
 ## Supported ROMs
 
@@ -22,6 +22,8 @@ plays ten games in total.
 | `guwange` | Guwange (1999) | The 1999 Master Ver. |
 | `gaia` | Gaia Crusaders (1999) | By Noise Factory |
 | `theroes` | Thunder Heroes (2001) | By Primetek |
+| `pwrinst2` | Power Instinct 2 (1994) | Fighting game by Atlus, the US release |
+| `plegends` | Gogetsuji Legends (1995) | Fighting game by Atlus. The follow-up to Power Instinct 2, US release |
 
 ### Other versions
 
@@ -42,6 +44,9 @@ main games.
 | `uopokoj` | Puzzle Uo Poko (1998) | The Japanese release |
 | `guwanges` | Guwange (2000) | The 2000 Special Ver. |
 | `theroesa` | Thunder Heroes (2001) | The second set |
+| `pwrinst2a` | Power Instinct 2 (1994) | The US release, the second set |
+| `pwrinst2j`, `pwrinst2ja` | Power Instinct 2 (1994) | The Japanese release (Gouketsuji Ichizoku 2), two sets |
+| `plegendsj` | Gogetsuji Legends (1995) | The Japanese release (Gouketsuji Gaiden – Saikyou Densetsu) |
 | `sailormne`, `sailormnu`, `sailormnk`, `sailormnt`, `sailormnh` | Pretty Soldier Sailor Moon (1995) | Ver. 95/03/22B: the European, US, Korean, Taiwanese and Hong Kong releases |
 | `sailormnnj`, `sailormnne`, `sailormnnu`, `sailormnnk`, `sailormnnt`, `sailormnnh` | Pretty Soldier Sailor Moon (1995) | Ver. 95/03/22, in the same six regions |
 | `sailormnoj`, `sailormnoe`, `sailormnou`, `sailormnok`, `sailormnot`, `sailormnoh` | Pretty Soldier Sailor Moon (1995) | Ver. 95/03/21, in the same six regions |
@@ -95,6 +100,9 @@ or you can use a tool like Pocket Updater.
 | Select | insert coin |
 | Start | start |
 
+Note that in Power Instinct 2 and Gogetsuji Legends, Y and X are punches and
+B and A kicks.
+
 Opening the Analogue Pocket menu will pause the game.
 
 This includes usual **Display Mode** and **Controls** entries. Under **Core
@@ -103,9 +111,9 @@ Settings** there are seven options:
 - **Test Mode** – the arcade cabinet's operator menu, where you can set the difficulty, lives etc. Most of the games keep these settings on the SD card. Note that this is a button on the Cave 68000 and selecting this option is the equivalent of pressing this button.
 - **Reset Game**
 - **Screen Rotation** – Upright, Tate (left) or Tate (right). Tate shows the vertical games full size with the Pocket on its side.
-- **Rapid Shot** – which button fires the rapid shot: R (default), X, both R and X, or Off. In the beat 'em ups – Gaia Crusaders, Thunder Heroes and Sailor Moon where the X is used, this always stays as button 3.
+- **Rapid Shot** – which button fires the rapid shot: R (default), X, both R and X, or Off. In the beat 'em ups and fighters – Gaia Crusaders, Thunder Heroes, Sailor Moon, Power Instinct 2 and Gogetsuji Legends – where the X is used, this always stays as button 3.
 - **Volume** – Balanced (default) ensures each game plays at around the same volume. Original uses the arcade board's own level, which means some games are louder than others.
-- **Underscan (Docked)** – adds a thin black border so that when outputting on a CRT with overscan (using Analogue DAC and Dock) the HUD is contained within screen's edges. This only applies to Gaia Crusaders, Thunder Heroes, Sailor Moon and Uo Poko, as the vertical games don't need it. Off by default.
+- **Underscan (Docked)** – adds a thin black border so that when outputting on a CRT with overscan (using Analogue DAC and Dock) the HUD is contained within the screen's edges. This applies to Gaia Crusaders, Thunder Heroes, Sailor Moon, Uo Poko, Power Instinct 2 and Gogetsuji Legends, as the vertical games don't need it. Off by default.
 - **Diagnostic overlay** – probably best to ignore this
 
 ## Memories and Sleep
@@ -134,7 +142,7 @@ rather than a game cartridge. Without it set up, the slot's pins are left idle,
 and a cartridge left in the slot is fine. This is standard Analogizer
 functionality.
 
-Please note: The core screen rotation settings can only be used to rotate the Analogue Pocket's own screen. The majority of the games this core plays are vertical games where the monitor/CRT is designed to be placed on its side, as in the arcade. **If using an Analogizer, you will need to rotate your screen 90° counter counter-clockwise to play these games properly.**
+Please note: The core screen rotation settings can only be used to rotate the Analogue Pocket's own screen. The majority of the games this core plays are vertical games where the monitor/CRT is designed to be placed on its side, as in the arcade. **If using an Analogizer, you will need to rotate your screen 90° counter-clockwise to play these games properly.**
 
 ## A note on Slowdown
 
@@ -150,16 +158,16 @@ This has been measured frame for frame in simulation.
 
 ## Technical details
 
-- The core recreates Cave's first-generation 68000 board in hardware logic, built on [nullobject's Cave MiSTer core](https://github.com/MiSTer-devel/Arcade-Cave_MiSTer) with a Pocket shell. DonPachi's sound chips have their own bitstream, and so does Air Gallet and Sailor Moon's Z80 sound board.
+- The core recreates Cave's first-generation 68000 board in hardware logic, built on [nullobject's Cave MiSTer core](https://github.com/MiSTer-devel/Arcade-Cave_MiSTer) with a Pocket shell. DonPachi's sound chips have their own bitstream, and so do Air Gallet and Sailor Moon's Z80 sound board and the board of Power Instinct 2 and Gogetsuji Legends.
 - It's been checked against MAME in simulation – the main processor's moves identical from power-on, MAME's pictures redrawn pixel for pixel, and the sound equal to MAME's on every sample.
-- To build it yourself: `tools/bootstrap.sh`, then `sh pocket/build.sh`, `sh pocket/build.sh --oki` for DonPachi's bitstream and `sh pocket/build.sh --z80` for Air Gallet and Sailor Moon's (Quartus Prime Lite 21.1 in Docker, about ten minutes each). The finished SD card layout can be found in `pocket/dist/`.
+- To build it yourself: `tools/bootstrap.sh`, then `sh pocket/build.sh`, `sh pocket/build.sh --oki` for DonPachi's bitstream, `sh pocket/build.sh --z80` for Air Gallet and Sailor Moon's and `sh pocket/build.sh --pwr` for Power Instinct 2 and Gogetsuji Legends' (Quartus Prime Lite 21.1 in Docker, about fifteen minutes each). The finished SD card layout can be found in `pocket/dist/`.
 
 ## Credits and licence
 
 - **Josh Bassett (nullobject)** – the Cave MiSTer core this is built on, which grew from **Rick Wertenbroek**'s reverse engineering of DoDonPachi.
 - **Jorge Cwik (ijor)** – fx68k, the 68000 processor.
-- **Guy Hutchison** – TV80, the Z80 of Air Gallet and Sailor Moon's sound board, after **Daniel Wallner**'s T80.
-- **Aaron Giles** – ymfm, MAME's YM2151, whose tables the core's YM2151 uses.
+- **Guy Hutchison** – TV80, the Z80 of the sound boards in Air Gallet, Sailor Moon, Power Instinct 2 and Gogetsuji Legends, after **Daniel Wallner**'s T80.
+- **Aaron Giles** – ymfm, MAME's YM2151 and YM2203, whose tables the core's own two use.
 - **RndMnkIII** – the Analogizer and its adapter module, with **Mike Simone**'s Y/C encoder and **Till Harbaum**'s scandoubler from MiST.
 - **alphanu1** – the SDRAM controller.
 - **agg23** – the Pocket utilities used for loading and audio.
@@ -172,6 +180,6 @@ licence.
 
 DonPachi, DoDonPachi, ESP Ra.De., Guwange, Dangun Feveron and Uo Poko are ©
 Cave, Gaia Crusaders is © Noise Factory, Thunder Heroes is © Primetek
-Investments, Air Gallet is © Banpresto and Pretty Soldier Sailor Moon is ©
-Naoko Takeuchi, Kodansha, Toei Animation and Banpresto. This project contains
-no game data.
+Investments, Air Gallet is © Banpresto, Pretty Soldier Sailor Moon is © Naoko
+Takeuchi, Kodansha, Toei Animation and Banpresto, and Power Instinct 2 and
+Gogetsuji Legends are © Atlus. This project contains no game data.
